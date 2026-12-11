@@ -1,37 +1,430 @@
-"""Milestone 2: Leak-free training via Feast, MLflow tracking & @champion promotion.
-
-TODO (Student Deliverable):
-1. Load the labeled entity spine `(emp_id, event_timestamp, churned_within_30d)`
-   from `--entity-input` (`data/raw_T0_train.parquet`).
-2. Pull point-in-time-correct training features via `FeatureStore.get_historical_features(...)`.
-3. Split strictly by time using `--cutoff-date` (e.g. train < cutoff, val >= cutoff)
-   — NEVER use random `train_test_split` on temporal employee data!
-4. Train candidate models explored in `notebooks/sandbox.ipynb` (e.g., Logistic Regression
-   baseline vs. LightGBM classifier inside a scikit-learn preprocessing `Pipeline`).
-   Note: The real 200-day Cloudflare R2 dataset has an imbalanced ~1–2% 30-day churn rate,
-   so consider `class_weight="balanced"` / `scale_pos_weight` and decision-threshold tuning
-   for `business_profit_eur`.
-5. Evaluate on the temporal validation set:
-   - `roc_auc`
-   - `f1`
-   - `business_profit_eur` (`TP * 13_000 - FP * 2_000`, assuming EUR 15,000 replacement cost
-     saved per retained churner minus EUR 2,000 retention incentive per flagged employee).
-6. Log parameters, metrics, a feature-importance Matplotlib PNG artifact, and model
-   input/output signature (`mlflow.models.infer_signature`) to MLflow.
-7. Compare candidate against the current `models:/<model_name>@<champion_alias>` (if one
-   exists); if better (e.g., higher `business_profit_eur` or `roc_auc`), register the new
-   version and move the `@champion` alias via `MlflowClient().set_registered_model_alias(...)`.
-"""
-
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import mlflow
+import mlflow.sklearn
+import numpy as np
+import pandas as pd
+from feast import FeatureStore
+from lightgbm import LGBMClassifier
+from mlflow import MlflowClient
+from mlflow.exceptions import MlflowException
+from mlflow.models import infer_signature
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
 from src.common.config import Settings
 
-RETENTION_SAVINGS_EUR = 13_000.0  # 15,000 replacement cost avoided - 2,000 intervention cost
+RETENTION_SAVINGS_EUR = 13_000.0
 INTERVENTION_COST_EUR = 2_000.0
+
+FEATURE_VIEW = "employee_churn_features"
+TARGET = "churned_within_30d"
+BATCH_SIZE = 20
+
+CATEGORICAL_FEATURES = [
+    "department",
+    "seniority_level",
+    "work_mode",
+]
+
+TRUSTED_TYPES = [
+    "numpy.dtype",
+    "collections.OrderedDict",
+    "collections.defaultdict",
+    "lightgbm.basic.Booster",
+    "lightgbm.sklearn.LGBMClassifier",
+]
+
+
+def load_training_data(
+    entity_input: Path,
+    feast_repo: Path,
+):
+    """Retrieve point-in-time-correct features from Feast."""
+
+    store = FeatureStore(repo_path=str(feast_repo))
+
+    entity_df = pd.read_parquet(
+        entity_input,
+        columns=[
+            "emp_id",
+            "event_timestamp",
+            TARGET,
+        ],
+    )
+
+    entity_df["event_timestamp"] = pd.to_datetime(
+        entity_df["event_timestamp"],
+        utc=True,
+    )
+
+    feature_view = store.get_feature_view(FEATURE_VIEW)
+
+    feature_names = [field.name for field in feature_view.features]
+
+    feature_refs = [f"{FEATURE_VIEW}:{name}" for name in feature_names]
+
+    employee_ids = entity_df["emp_id"].unique()
+
+    total_batches = (len(employee_ids) + BATCH_SIZE - 1) // BATCH_SIZE
+
+    parts = []
+
+    print("Loading historical features...", flush=True)
+
+    for i in range(0, len(employee_ids), BATCH_SIZE):
+        ids = employee_ids[i : i + BATCH_SIZE]
+
+        batch = entity_df[entity_df["emp_id"].isin(ids)].copy()
+
+        result = store.get_historical_features(
+            entity_df=batch,
+            features=feature_refs,
+        ).to_df()
+
+        assert len(result) == len(batch)
+
+        parts.append(result)
+
+        print(
+            f"Batch {i // BATCH_SIZE + 1}/{total_batches}: {len(result)} rows loaded",
+            flush=True,
+        )
+
+    df = pd.concat(parts, ignore_index=True)
+
+    assert len(df) == len(entity_df)
+
+    assert not df.duplicated(["emp_id", "event_timestamp"]).any()
+
+    df["event_timestamp"] = pd.to_datetime(
+        df["event_timestamp"],
+        utc=True,
+    )
+
+    # Use float64 for numerical features to support missing
+    # values and stable MLflow input signatures.
+    for name in feature_names:
+        if name not in CATEGORICAL_FEATURES:
+            df[name] = df[name].astype("float64")
+
+    print("Dataset shape:", df.shape)
+
+    return df, feature_names
+
+
+def create_preprocessor(feature_names):
+    """Create preprocessing pipeline."""
+
+    numerical_features = [name for name in feature_names if name not in CATEGORICAL_FEATURES]
+
+    numerical_pipeline = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ]
+    )
+
+    categorical_pipeline = Pipeline(
+        [
+            (
+                "imputer",
+                SimpleImputer(strategy="most_frequent"),
+            ),
+            (
+                "encoder",
+                OneHotEncoder(handle_unknown="ignore"),
+            ),
+        ]
+    )
+
+    return ColumnTransformer(
+        [
+            (
+                "num",
+                numerical_pipeline,
+                numerical_features,
+            ),
+            (
+                "cat",
+                categorical_pipeline,
+                CATEGORICAL_FEATURES,
+            ),
+        ]
+    )
+
+
+def evaluate_model(model, X_val, y_val):
+    """Calculate validation and business metrics."""
+
+    probabilities = model.predict_proba(X_val)[:, 1]
+    predictions = model.predict(X_val)
+
+    tn, fp, fn, tp = confusion_matrix(
+        y_val,
+        predictions,
+        labels=[0, 1],
+    ).ravel()
+
+    business_profit = tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR
+
+    return {
+        "roc_auc": float(roc_auc_score(y_val, probabilities)),
+        "f1": float(
+            f1_score(
+                y_val,
+                predictions,
+                zero_division=0,
+            )
+        ),
+        "business_profit_eur": float(business_profit),
+        "true_positives": int(tp),
+        "false_positives": int(fp),
+        "true_negatives": int(tn),
+        "false_negatives": int(fn),
+    }
+
+
+def log_feature_importance(model, model_name):
+    """Create and log feature importance figure."""
+
+    names = model.named_steps["preprocessor"].get_feature_names_out()
+
+    classifier = model.named_steps["classifier"]
+
+    if hasattr(classifier, "feature_importances_"):
+        importance = classifier.feature_importances_
+    else:
+        importance = np.abs(classifier.coef_[0])
+
+    importance_df = pd.Series(
+        importance,
+        index=names,
+    ).sort_values(ascending=False)
+
+    fig, ax = plt.subplots(figsize=(11, 7))
+
+    importance_df.head(15).sort_values().plot.barh(
+        ax=ax,
+    )
+
+    ax.set_title(f"Feature Importance - {model_name}")
+    ax.set_xlabel("Importance")
+    ax.set_ylabel("Feature")
+
+    fig.tight_layout()
+
+    mlflow.log_figure(
+        fig,
+        "feature_importance.png",
+    )
+
+    plt.close(fig)
+
+
+def train_candidate(
+    model_name,
+    classifier,
+    feature_names,
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    cutoff_date,
+):
+    """Train and log a candidate model."""
+
+    model = Pipeline(
+        [
+            (
+                "preprocessor",
+                create_preprocessor(feature_names),
+            ),
+            ("classifier", classifier),
+        ]
+    )
+
+    with mlflow.start_run(run_name=model_name) as run:
+        print(f"\nTraining {model_name}...", flush=True)
+
+        model.fit(X_train, y_train)
+
+        metrics = evaluate_model(
+            model,
+            X_val,
+            y_val,
+        )
+
+        mlflow.log_params(classifier.get_params())
+
+        mlflow.log_params(
+            {
+                "model_family": model_name,
+                "cutoff_date": cutoff_date,
+                "decision_threshold": 0.5,
+                "training_rows": len(X_train),
+                "validation_rows": len(X_val),
+                "number_of_features": len(feature_names),
+            }
+        )
+
+        mlflow.log_metrics(metrics)
+
+        mlflow.log_dict(
+            {"features": feature_names},
+            "features.json",
+        )
+
+        log_feature_importance(model, model_name)
+
+        print(f"ROC AUC: {metrics['roc_auc']:.4f}")
+        print(f"F1: {metrics['f1']:.4f}")
+        print(f"Business Profit: {metrics['business_profit_eur']:,.0f} EUR")
+
+        example = X_train.head(10).copy()
+
+        signature = infer_signature(
+            example,
+            model.predict(example),
+        )
+
+        model_info = mlflow.sklearn.log_model(
+            sk_model=model,
+            name="model",
+            signature=signature,
+            input_example=example,
+            serialization_format="skops",
+            skops_trusted_types=TRUSTED_TYPES,
+        )
+
+        print("Model saved:", model_info.model_uri)
+
+        return {
+            "name": model_name,
+            "run_id": run.info.run_id,
+            "model_uri": model_info.model_uri,
+            "metrics": metrics,
+        }
+
+
+def promote_champion(
+    candidate,
+    model_name,
+    champion_alias,
+    X_val,
+    y_val,
+):
+    """Promote candidate only if it beats current champion."""
+
+    client = MlflowClient()
+
+    current_version = None
+
+    # Check whether the registered model exists.
+    try:
+        registered_model = client.get_registered_model(model_name)
+
+    except MlflowException as exc:
+        if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+            raise
+
+        registered_model = None
+
+    if registered_model is not None:
+        current_version = registered_model.aliases.get(champion_alias)
+
+    candidate_profit = candidate["metrics"]["business_profit_eur"]
+
+    print("\n" + "=" * 50)
+    print("CHAMPION GATE")
+    print("=" * 50)
+
+    print("Candidate:", candidate["name"])
+    print(f"Candidate profit: {candidate_profit:,.0f} EUR")
+
+    if current_version is not None:
+        champion_uri = f"models:/{model_name}/{current_version}"
+
+        champion_model = mlflow.sklearn.load_model(champion_uri)
+
+        # Evaluate both models on the same validation data.
+        champion_metrics = evaluate_model(
+            champion_model,
+            X_val,
+            y_val,
+        )
+
+        champion_profit = champion_metrics["business_profit_eur"]
+
+        print("Current champion version:", current_version)
+
+        print(f"Champion profit: {champion_profit:,.0f} EUR")
+
+        if candidate_profit <= champion_profit:
+            print("Candidate did not outperform champion.")
+            print("Keeping existing champion.")
+            return
+
+    else:
+        print("No existing champion found.")
+
+    # Verify that the candidate can actually be loaded.
+    loaded_candidate = mlflow.sklearn.load_model(candidate["model_uri"])
+
+    loaded_metrics = evaluate_model(
+        loaded_candidate,
+        X_val,
+        y_val,
+    )
+
+    assert np.isclose(
+        loaded_metrics["business_profit_eur"],
+        candidate_profit,
+    )
+
+    # Register the winning model.
+    version = mlflow.register_model(
+        model_uri=candidate["model_uri"],
+        name=model_name,
+    )
+
+    client.set_model_version_tag(
+        model_name,
+        version.version,
+        "model_family",
+        candidate["name"],
+    )
+
+    client.set_model_version_tag(
+        model_name,
+        version.version,
+        "business_profit_eur",
+        str(candidate_profit),
+    )
+
+    # Assign production alias.
+    client.set_registered_model_alias(
+        name=model_name,
+        alias=champion_alias,
+        version=version.version,
+    )
+
+    print("New champion successfully promoted.")
+    print("Registered model:", model_name)
+    print("Model version:", version.version)
+    print(f"Production URI: models:/{model_name}@{champion_alias}")
 
 
 def run(
@@ -42,56 +435,149 @@ def run(
     champion_alias: str,
     cutoff_date: str,
 ) -> None:
-    """Train model using Feast historical features and promote @champion in MLflow."""
-    # TODO (Student — Milestone 2): Implement Feast historical join, temporal split,
-    # model training, MLflow logging, and automated @champion promotion.
-    raise NotImplementedError(
-        "TODO (Milestone 2): Implement Feast training, MLflow logging, and @champion promotion."
+    """Train candidates and select production champion."""
+
+    settings = Settings.from_env()
+
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+
+    mlflow.set_experiment(experiment_name)
+
+    # 1. Load historical features
+    df, feature_names = load_training_data(
+        entity_input,
+        feast_repo,
     )
+
+    # 2. Chronological train/validation split
+    cutoff = pd.Timestamp(cutoff_date, tz="UTC")
+
+    train = df[df["event_timestamp"] < cutoff]
+    val = df[df["event_timestamp"] >= cutoff]
+
+    X_train = train[feature_names]
+    y_train = train[TARGET]
+
+    X_val = val[feature_names]
+    y_val = val[TARGET]
+
+    print("Training rows:", len(train))
+    print("Validation rows:", len(val))
+
+    # 3. Define candidate models
+    candidates = {
+        "Logistic Regression": LogisticRegression(
+            max_iter=1000,
+            class_weight="balanced",
+            random_state=42,
+        ),
+        "LightGBM": LGBMClassifier(
+            n_estimators=200,
+            learning_rate=0.05,
+            num_leaves=31,
+            max_depth=6,
+            class_weight="balanced",
+            importance_type="gain",
+            random_state=42,
+            n_jobs=2,
+            verbosity=-1,
+        ),
+    }
+
+    # 4. Train and evaluate all candidates
+    results = []
+
+    for candidate_name, classifier in candidates.items():
+        result = train_candidate(
+            model_name=candidate_name,
+            classifier=classifier,
+            feature_names=feature_names,
+            X_train=X_train,
+            y_train=y_train,
+            X_val=X_val,
+            y_val=y_val,
+            cutoff_date=cutoff_date,
+        )
+
+        results.append(result)
+
+    # 5. Select best candidate by Business Profit
+    best_candidate = max(
+        results,
+        key=lambda result: result["metrics"]["business_profit_eur"],
+    )
+
+    comparison = pd.DataFrame(
+        [
+            {
+                "model": result["name"],
+                **result["metrics"],
+            }
+            for result in results
+        ]
+    )
+
+    print("\nMODEL COMPARISON")
+    print(comparison.to_string(index=False))
+
+    print("\nBest candidate:", best_candidate["name"])
+
+    # 6. Champion Gate
+    promote_champion(
+        candidate=best_candidate,
+        model_name=model_name,
+        champion_alias=champion_alias,
+        X_val=X_val,
+        y_val=y_val,
+    )
+
+    print("\nTraining pipeline completed successfully.")
 
 
 def parse_args() -> argparse.Namespace:
+
     settings = Settings.from_env()
-    parser = argparse.ArgumentParser(
-        description="Train churn model via Feast & register @champion in MLflow."
-    )
+
+    parser = argparse.ArgumentParser(description="Train and register employee churn model.")
+
     parser.add_argument(
         "--entity-input",
         type=Path,
         default=Path("data/raw_T0_train.parquet"),
-        help="Path to labeled T0 entity dataset (default: data/raw_T0_train.parquet).",
     )
+
     parser.add_argument(
         "--feast-repo",
         type=Path,
         default=settings.feast_repo_path,
-        help="Path to Feast repository (default: feature_repo).",
     )
+
     parser.add_argument(
         "--experiment-name",
         default="corptech-employee-churn",
-        help="MLflow experiment name (default: corptech-employee-churn).",
     )
+
     parser.add_argument(
         "--model-name",
         default=settings.mlflow_model_name,
-        help=f"MLflow registered model name (default: {settings.mlflow_model_name}).",
     )
+
     parser.add_argument(
         "--champion-alias",
         default=settings.mlflow_champion_alias,
-        help=f"MLflow alias for production model (default: {settings.mlflow_champion_alias}).",
     )
+
     parser.add_argument(
         "--cutoff-date",
         default="2026-05-15",
-        help="Temporal train/validation cutoff date YYYY-MM-DD (default: 2026-05-15).",
     )
+
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
+
     run(
         entity_input=args.entity_input,
         feast_repo=args.feast_repo,
