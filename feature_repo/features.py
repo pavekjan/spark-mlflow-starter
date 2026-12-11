@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import os
@@ -7,9 +6,7 @@ from datetime import timedelta
 from feast import Entity, FeatureView, Field, FileSource
 from feast.types import Float64, Int64, String
 
-OFFLINE_FEATURES_URI = (
-    "s3://feast-offline/features/employee_churn_features.parquet"
-)
+OFFLINE_FEATURES_URI = "s3://feast-offline/features/employee_churn_features.parquet"
 
 S3_ENDPOINT_URL = os.getenv(
     "FEAST_S3_ENDPOINT_URL",
@@ -49,7 +46,6 @@ employee_churn_features = FeatureView(
         Field(name="overtime_days_7d", dtype=Int64),
         Field(name="weekend_work_days_30d", dtype=Int64),
         Field(name="avg_billable_ratio_30d", dtype=Float64),
-
         # Employee profile
         Field(name="department", dtype=String),
         Field(name="seniority_level", dtype=String),
@@ -58,10 +54,8 @@ employee_churn_features = FeatureView(
         Field(name="tenure_years", dtype=Float64),
         Field(name="months_since_promotion", dtype=Float64),
         Field(name="distance_km", dtype=Float64),
-
         # Daily activity
         Field(name="daily_hours", dtype=Float64),
-
         # Employee surveys
         Field(name="enps_score", dtype=Float64),
         Field(name="work_life_balance", dtype=Float64),

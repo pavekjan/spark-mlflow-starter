@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import argparse
@@ -30,17 +29,9 @@ def run(
     df = spark.read.parquet(str(input_path))
 
     # 2. Define rolling windows
-    window_7d = (
-        Window.partitionBy("emp_id")
-        .orderBy("event_timestamp")
-        .rowsBetween(-6, 0)
-    )
+    window_7d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-6, 0)
 
-    window_30d = (
-        Window.partitionBy("emp_id")
-        .orderBy("event_timestamp")
-        .rowsBetween(-29, 0)
-    )
+    window_30d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-29, 0)
 
     # 3. Calculate rolling features
     df = (
@@ -54,10 +45,7 @@ def run(
         )
         .withColumn(
             "overtime_days_7d",
-            F.sum(
-                F.when(F.col("daily_hours") > 9.0, 1)
-                .otherwise(0)
-            ).over(window_7d),
+            F.sum(F.when(F.col("daily_hours") > 9.0, 1).otherwise(0)).over(window_7d),
         )
         .withColumn(
             "weekend_work_days_30d",
@@ -160,10 +148,7 @@ def run(
             "avg_billable_ratio_30d",
         ]
 
-        feature_refs = [
-            f"employee_churn_features:{name}"
-            for name in feature_names
-        ]
+        feature_refs = [f"employee_churn_features:{name}" for name in feature_names]
 
         # 9. Verify historical features
         print("Verifying historical features...")
@@ -185,22 +170,16 @@ def run(
             utc=True,
         )
 
-        sample = sample.sort_values(
-            "event_timestamp"
-        ).reset_index(drop=True)
+        sample = sample.sort_values("event_timestamp").reset_index(drop=True)
 
-        entity_df = sample[
-            ["emp_id", "event_timestamp"]
-        ].copy()
+        entity_df = sample[["emp_id", "event_timestamp"]].copy()
 
         historical_df = store.get_historical_features(
             entity_df=entity_df,
             features=feature_refs,
         ).to_df()
 
-        historical_df = historical_df.sort_values(
-            "event_timestamp"
-        ).reset_index(drop=True)
+        historical_df = historical_df.sort_values("event_timestamp").reset_index(drop=True)
 
         # Verify row count and timestamps
         assert len(historical_df) == len(sample)
@@ -264,9 +243,7 @@ def run(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Build employee churn features and sync Feast."
-    )
+    parser = argparse.ArgumentParser(description="Build employee churn features and sync Feast.")
 
     parser.add_argument(
         "--input",
