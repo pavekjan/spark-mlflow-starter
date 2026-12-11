@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +25,6 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.common.config import Settings
-
 
 RETENTION_SAVINGS_EUR = 13_000.0
 INTERVENTION_COST_EUR = 2_000.0
@@ -74,31 +72,22 @@ def load_training_data(
 
     feature_view = store.get_feature_view(FEATURE_VIEW)
 
-    feature_names = [
-        field.name for field in feature_view.features
-    ]
+    feature_names = [field.name for field in feature_view.features]
 
-    feature_refs = [
-        f"{FEATURE_VIEW}:{name}"
-        for name in feature_names
-    ]
+    feature_refs = [f"{FEATURE_VIEW}:{name}" for name in feature_names]
 
     employee_ids = entity_df["emp_id"].unique()
 
-    total_batches = (
-        len(employee_ids) + BATCH_SIZE - 1
-    ) // BATCH_SIZE
+    total_batches = (len(employee_ids) + BATCH_SIZE - 1) // BATCH_SIZE
 
     parts = []
 
     print("Loading historical features...", flush=True)
 
     for i in range(0, len(employee_ids), BATCH_SIZE):
-        ids = employee_ids[i:i + BATCH_SIZE]
+        ids = employee_ids[i : i + BATCH_SIZE]
 
-        batch = entity_df[
-            entity_df["emp_id"].isin(ids)
-        ].copy()
+        batch = entity_df[entity_df["emp_id"].isin(ids)].copy()
 
         result = store.get_historical_features(
             entity_df=batch,
@@ -110,8 +99,7 @@ def load_training_data(
         parts.append(result)
 
         print(
-            f"Batch {i // BATCH_SIZE + 1}/{total_batches}: "
-            f"{len(result)} rows loaded",
+            f"Batch {i // BATCH_SIZE + 1}/{total_batches}: {len(result)} rows loaded",
             flush=True,
         )
 
@@ -119,9 +107,7 @@ def load_training_data(
 
     assert len(df) == len(entity_df)
 
-    assert not df.duplicated(
-        ["emp_id", "event_timestamp"]
-    ).any()
+    assert not df.duplicated(["emp_id", "event_timestamp"]).any()
 
     df["event_timestamp"] = pd.to_datetime(
         df["event_timestamp"],
@@ -142,39 +128,42 @@ def load_training_data(
 def create_preprocessor(feature_names):
     """Create preprocessing pipeline."""
 
-    numerical_features = [
-        name for name in feature_names
-        if name not in CATEGORICAL_FEATURES
-    ]
+    numerical_features = [name for name in feature_names if name not in CATEGORICAL_FEATURES]
 
-    numerical_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-    ])
+    numerical_pipeline = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ]
+    )
 
-    categorical_pipeline = Pipeline([
-        (
-            "imputer",
-            SimpleImputer(strategy="most_frequent"),
-        ),
-        (
-            "encoder",
-            OneHotEncoder(handle_unknown="ignore"),
-        ),
-    ])
+    categorical_pipeline = Pipeline(
+        [
+            (
+                "imputer",
+                SimpleImputer(strategy="most_frequent"),
+            ),
+            (
+                "encoder",
+                OneHotEncoder(handle_unknown="ignore"),
+            ),
+        ]
+    )
 
-    return ColumnTransformer([
-        (
-            "num",
-            numerical_pipeline,
-            numerical_features,
-        ),
-        (
-            "cat",
-            categorical_pipeline,
-            CATEGORICAL_FEATURES,
-        ),
-    ])
+    return ColumnTransformer(
+        [
+            (
+                "num",
+                numerical_pipeline,
+                numerical_features,
+            ),
+            (
+                "cat",
+                categorical_pipeline,
+                CATEGORICAL_FEATURES,
+            ),
+        ]
+    )
 
 
 def evaluate_model(model, X_val, y_val):
@@ -189,15 +178,10 @@ def evaluate_model(model, X_val, y_val):
         labels=[0, 1],
     ).ravel()
 
-    business_profit = (
-        tp * RETENTION_SAVINGS_EUR
-        - fp * INTERVENTION_COST_EUR
-    )
+    business_profit = tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR
 
     return {
-        "roc_auc": float(
-            roc_auc_score(y_val, probabilities)
-        ),
+        "roc_auc": float(roc_auc_score(y_val, probabilities)),
         "f1": float(
             f1_score(
                 y_val,
@@ -216,10 +200,7 @@ def evaluate_model(model, X_val, y_val):
 def log_feature_importance(model, model_name):
     """Create and log feature importance figure."""
 
-    names = (
-        model.named_steps["preprocessor"]
-        .get_feature_names_out()
-    )
+    names = model.named_steps["preprocessor"].get_feature_names_out()
 
     classifier = model.named_steps["classifier"]
 
@@ -265,16 +246,17 @@ def train_candidate(
 ):
     """Train and log a candidate model."""
 
-    model = Pipeline([
-        (
-            "preprocessor",
-            create_preprocessor(feature_names),
-        ),
-        ("classifier", classifier),
-    ])
+    model = Pipeline(
+        [
+            (
+                "preprocessor",
+                create_preprocessor(feature_names),
+            ),
+            ("classifier", classifier),
+        ]
+    )
 
     with mlflow.start_run(run_name=model_name) as run:
-
         print(f"\nTraining {model_name}...", flush=True)
 
         model.fit(X_train, y_train)
@@ -287,14 +269,16 @@ def train_candidate(
 
         mlflow.log_params(classifier.get_params())
 
-        mlflow.log_params({
-            "model_family": model_name,
-            "cutoff_date": cutoff_date,
-            "decision_threshold": 0.5,
-            "training_rows": len(X_train),
-            "validation_rows": len(X_val),
-            "number_of_features": len(feature_names),
-        })
+        mlflow.log_params(
+            {
+                "model_family": model_name,
+                "cutoff_date": cutoff_date,
+                "decision_threshold": 0.5,
+                "training_rows": len(X_train),
+                "validation_rows": len(X_val),
+                "number_of_features": len(feature_names),
+            }
+        )
 
         mlflow.log_metrics(metrics)
 
@@ -307,10 +291,7 @@ def train_candidate(
 
         print(f"ROC AUC: {metrics['roc_auc']:.4f}")
         print(f"F1: {metrics['f1']:.4f}")
-        print(
-            f"Business Profit: "
-            f"{metrics['business_profit_eur']:,.0f} EUR"
-        )
+        print(f"Business Profit: {metrics['business_profit_eur']:,.0f} EUR")
 
         example = X_train.head(10).copy()
 
@@ -353,9 +334,7 @@ def promote_champion(
 
     # Check whether the registered model exists.
     try:
-        registered_model = client.get_registered_model(
-            model_name
-        )
+        registered_model = client.get_registered_model(model_name)
 
     except MlflowException as exc:
         if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
@@ -364,13 +343,9 @@ def promote_champion(
         registered_model = None
 
     if registered_model is not None:
-        current_version = registered_model.aliases.get(
-            champion_alias
-        )
+        current_version = registered_model.aliases.get(champion_alias)
 
-    candidate_profit = candidate["metrics"][
-        "business_profit_eur"
-    ]
+    candidate_profit = candidate["metrics"]["business_profit_eur"]
 
     print("\n" + "=" * 50)
     print("CHAMPION GATE")
@@ -380,14 +355,9 @@ def promote_champion(
     print(f"Candidate profit: {candidate_profit:,.0f} EUR")
 
     if current_version is not None:
+        champion_uri = f"models:/{model_name}/{current_version}"
 
-        champion_uri = (
-            f"models:/{model_name}/{current_version}"
-        )
-
-        champion_model = mlflow.sklearn.load_model(
-            champion_uri
-        )
+        champion_model = mlflow.sklearn.load_model(champion_uri)
 
         # Evaluate both models on the same validation data.
         champion_metrics = evaluate_model(
@@ -396,15 +366,11 @@ def promote_champion(
             y_val,
         )
 
-        champion_profit = champion_metrics[
-            "business_profit_eur"
-        ]
+        champion_profit = champion_metrics["business_profit_eur"]
 
         print("Current champion version:", current_version)
 
-        print(
-            f"Champion profit: {champion_profit:,.0f} EUR"
-        )
+        print(f"Champion profit: {champion_profit:,.0f} EUR")
 
         if candidate_profit <= champion_profit:
             print("Candidate did not outperform champion.")
@@ -415,9 +381,7 @@ def promote_champion(
         print("No existing champion found.")
 
     # Verify that the candidate can actually be loaded.
-    loaded_candidate = mlflow.sklearn.load_model(
-        candidate["model_uri"]
-    )
+    loaded_candidate = mlflow.sklearn.load_model(candidate["model_uri"])
 
     loaded_metrics = evaluate_model(
         loaded_candidate,
@@ -460,10 +424,7 @@ def promote_champion(
     print("New champion successfully promoted.")
     print("Registered model:", model_name)
     print("Model version:", version.version)
-    print(
-        f"Production URI: "
-        f"models:/{model_name}@{champion_alias}"
-    )
+    print(f"Production URI: models:/{model_name}@{champion_alias}")
 
 
 def run(
@@ -478,9 +439,7 @@ def run(
 
     settings = Settings.from_env()
 
-    mlflow.set_tracking_uri(
-        settings.mlflow_tracking_uri
-    )
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
 
     mlflow.set_experiment(experiment_name)
 
@@ -529,7 +488,6 @@ def run(
     results = []
 
     for candidate_name, classifier in candidates.items():
-
         result = train_candidate(
             model_name=candidate_name,
             classifier=classifier,
@@ -546,18 +504,18 @@ def run(
     # 5. Select best candidate by Business Profit
     best_candidate = max(
         results,
-        key=lambda result: result["metrics"][
-            "business_profit_eur"
-        ],
+        key=lambda result: result["metrics"]["business_profit_eur"],
     )
 
-    comparison = pd.DataFrame([
-        {
-            "model": result["name"],
-            **result["metrics"],
-        }
-        for result in results
-    ])
+    comparison = pd.DataFrame(
+        [
+            {
+                "model": result["name"],
+                **result["metrics"],
+            }
+            for result in results
+        ]
+    )
 
     print("\nMODEL COMPARISON")
     print(comparison.to_string(index=False))
@@ -580,9 +538,7 @@ def parse_args() -> argparse.Namespace:
 
     settings = Settings.from_env()
 
-    parser = argparse.ArgumentParser(
-        description="Train and register employee churn model."
-    )
+    parser = argparse.ArgumentParser(description="Train and register employee churn model.")
 
     parser.add_argument(
         "--entity-input",
@@ -620,7 +576,6 @@ def parse_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
-
     args = parse_args()
 
     run(

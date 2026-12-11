@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import argparse
@@ -24,17 +23,9 @@ def build_features(input_path: Path) -> pd.DataFrame:
         df = spark.read.parquet(str(input_path))
 
         # Rolling windows per employee
-        window_7d = (
-            Window.partitionBy("emp_id")
-            .orderBy("event_timestamp")
-            .rowsBetween(-6, 0)
-        )
+        window_7d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-6, 0)
 
-        window_30d = (
-            Window.partitionBy("emp_id")
-            .orderBy("event_timestamp")
-            .rowsBetween(-29, 0)
-        )
+        window_30d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-29, 0)
 
         # Match training features
         df = (
@@ -48,10 +39,7 @@ def build_features(input_path: Path) -> pd.DataFrame:
             )
             .withColumn(
                 "overtime_days_7d",
-                F.sum(
-                    F.when(F.col("daily_hours") > 9.0, 1)
-                    .otherwise(0)
-                ).over(window_7d),
+                F.sum(F.when(F.col("daily_hours") > 9.0, 1).otherwise(0)).over(window_7d),
             )
             .withColumn(
                 "weekend_work_days_30d",
@@ -83,9 +71,7 @@ def run(
 
     settings = Settings.from_env()
 
-    mlflow.set_tracking_uri(
-        settings.mlflow_tracking_uri
-    )
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
 
     print("=" * 60)
     print("BATCH INFERENCE")
@@ -109,36 +95,25 @@ def run(
     if df.empty:
         raise ValueError("Input batch is empty.")
 
-    if df.duplicated(
-        ["emp_id", "event_timestamp"]
-    ).any():
+    if df.duplicated(["emp_id", "event_timestamp"]).any():
         raise ValueError("Duplicate employee timestamps.")
 
     # 2. Load model signature from MLflow
     print("\nLoading model signature...")
 
-    model_info = mlflow.models.get_model_info(
-        model_uri
-    )
+    model_info = mlflow.models.get_model_info(model_uri)
 
     if model_info.signature is None:
         raise ValueError("Model signature is missing.")
 
-    feature_names = (
-        model_info.signature.inputs.input_names()
-    )
+    feature_names = model_info.signature.inputs.input_names()
 
     print("Expected features:", feature_names)
 
-    missing_features = [
-        name for name in feature_names
-        if name not in df.columns
-    ]
+    missing_features = [name for name in feature_names if name not in df.columns]
 
     if missing_features:
-        raise ValueError(
-            f"Missing features: {missing_features}"
-        )
+        raise ValueError(f"Missing features: {missing_features}")
 
     # 3. Prepare model input
     X = df[feature_names].copy()
@@ -151,28 +126,20 @@ def run(
     # 4. Load production champion
     print("\nLoading champion model...", flush=True)
 
-    model = mlflow.sklearn.load_model(
-        model_uri
-    )
+    model = mlflow.sklearn.load_model(model_uri)
 
     # 5. Generate predictions
     print("Generating predictions...", flush=True)
 
     predictions = model.predict(X)
 
-    positive_class_index = list(
-        model.classes_
-    ).index(1)
+    positive_class_index = list(model.classes_).index(1)
 
-    probabilities = model.predict_proba(
-        X
-    )[:, positive_class_index]
+    probabilities = model.predict_proba(X)[:, positive_class_index]
 
     df["prediction"] = predictions.astype("int32")
 
-    df["prediction_proba"] = probabilities.astype(
-        "float64"
-    )
+    df["prediction_proba"] = probabilities.astype("float64")
 
     # 6. Add batch metadata
     df["batch_name"] = batch_name
@@ -183,13 +150,9 @@ def run(
 
     assert df["prediction"].isin([0, 1]).all()
 
-    assert np.isfinite(
-        df["prediction_proba"]
-    ).all()
+    assert np.isfinite(df["prediction_proba"]).all()
 
-    assert df["prediction_proba"].between(
-        0.0, 1.0
-    ).all()
+    assert df["prediction_proba"].between(0.0, 1.0).all()
 
     # 8. Display batch summary
     print("\nBATCH SUMMARY")
@@ -247,23 +210,16 @@ def run(
     print("\nOutput:", output_path)
     print("Saved rows:", len(df))
 
-    print(
-        "Batch inference completed successfully."
-    )
+    print("Batch inference completed successfully.")
 
 
 def parse_args() -> argparse.Namespace:
 
     settings = Settings.from_env()
 
-    default_uri = (
-        f"models:/{settings.mlflow_model_name}"
-        f"@{settings.mlflow_champion_alias}"
-    )
+    default_uri = f"models:/{settings.mlflow_model_name}@{settings.mlflow_champion_alias}"
 
-    parser = argparse.ArgumentParser(
-        description="Run batch inference via MLflow champion."
-    )
+    parser = argparse.ArgumentParser(description="Run batch inference via MLflow champion.")
 
     parser.add_argument(
         "--input",
@@ -291,7 +247,6 @@ def parse_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
-
     args = parse_args()
 
     run(
