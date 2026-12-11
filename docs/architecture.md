@@ -88,14 +88,67 @@ only with features that were known at that moment.
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-<!-- TODO: Summarize your model comparison from `notebooks/sandbox.ipynb` and your automated promotion rule in `src/02_train_model.py`. -->
+### 3.1 Training data & temporal split
 
-| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Baseline) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
-| LightGBM (Challenger) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
+- **Labels:** entity spine `(emp_id, event_timestamp, churned_within_30d)` from `raw_T0_train.parquet`.
+- **Features:** all 18 features of `employee_churn_features`, joined point-in-time with
+  `store.get_historical_features(...)`. The local (dask) offline store joins each entity row with the
+  employee's whole history before filtering by time, so `src/common/training.py::fetch_training_frame`
+  queries Feast in chunks of 100 employees to keep memory bounded on a laptop.
+- **Split:** strictly chronological at `2026-05-15` — train `event_timestamp < 2026-05-15`,
+  validation `>= 2026-05-15` (never a random `train_test_split`: rows of the same employee on
+  consecutive days are almost identical, so a random split would leak them into validation).
 
-- **Promotion Gate Logic:** <!-- TODO: Describe which metric decides promotion and how MlflowClient handles missing initial @champion -->
+### 3.2 Models (shared code in `src/common/training.py`)
+
+| | Logistic Regression (baseline) | LightGBM (challenger) |
+| :--- | :--- | :--- |
+| Numeric preprocessing | median imputation + `StandardScaler` | median imputation |
+| Categorical preprocessing | most-frequent imputation + one-hot (`handle_unknown="ignore"`) | same |
+| Class imbalance (~1.5% positives) | `class_weight="balanced"` | `scale_pos_weight = negatives / positives` |
+| Key hyperparameters | `C=0.5` | 400 trees, `learning_rate=0.03`, `num_leaves=15`, `min_child_samples=200` |
+
+The imputers make the model robust to the 15% `NULL` `enps_score` in `T2`, so batch inference does
+not crash on upstream data-quality bugs (the bug must be caught by monitoring instead, see §4).
+
+**Decision threshold for Business Profit** (`TP × 13,000 − FP × 2,000`): the default `0.5` is rarely
+optimal with ~1.5% positives. To avoid tuning on the validation set, `02_train_model.py` fits the model
+on the training window minus its last 30 days, picks the profit-maximizing threshold (0.01 grid) on those
+30 days, then refits on the full training window. The final model is a scikit-learn
+`FixedThresholdClassifier`, so `predict()` already applies the tuned threshold and `predict_proba()`
+returns the churn probability — batch inference needs no knowledge of the threshold.
+
+### 3.3 Results (validation `2026-05-15` – `2026-06-30`)
+
+| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Decision threshold | Promoted to `@champion`? |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Logistic Regression (Baseline) | `2026-05-15` | 0.8584 | 0.2142 | 512,000 | 0.81 | No |
+| LightGBM (Challenger) | `2026-05-15` | 0.8101 | 0.3295 | 2,939,000 | 0.48 | **Yes (v1)** |
+
+Logistic Regression ranks employees slightly better (higher ROC-AUC), but at its decision threshold it
+flags 2,849 employees to catch 414 churners (2,435 false positives x EUR 2,000). LightGBM flags only 908
+employees (317 TP, 591 FP), so it earns ~5.7x more. The gate therefore promotes on business profit, not AUC.
+
+Logged to MLflow for every run: hyperparameters, feature list (`feature_list.json`), `roc_auc`, `f1`,
+`precision`, `recall`, `business_profit_eur`, confusion-matrix counts, `decision_threshold`,
+`feature_importance.png` (+ JSON) and the model with its input/output signature
+(`mlflow.models.infer_signature`). Exploration runs from `notebooks/sandbox.ipynb` go to the separate
+experiment `corptech-employee-churn-sandbox`.
+
+### 3.4 Promotion gate
+
+1. The challenger is the candidate with the highest validation `business_profit_eur` (tie-break `roc_auc`).
+2. `MlflowClient().get_model_version_by_alias(model_name, "champion")` — if it raises
+   `MlflowException`, no champion exists yet and the challenger is promoted directly.
+3. Otherwise the current champion is loaded from `models:/corptech_employee_churn@champion` and
+   **re-scored on the same validation window** (fair comparison even if data changed since it was trained;
+   falls back to the champion run's logged metrics if it cannot be re-scored).
+4. Only if the challenger earns strictly more profit (tie-break ROC-AUC) is it registered with
+   `mlflow.register_model(...)` and the alias moved via `client.set_registered_model_alias(...)`.
+   Every run gets the tags `promoted_to_champion` and `champion_gate_reason`.
+
+Running `make train` twice on the same data therefore registers version 1 the first time and keeps it
+the second time (`tests/test_training.py` checks exactly this).
 
 ---
 
