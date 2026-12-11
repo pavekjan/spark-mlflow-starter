@@ -94,6 +94,7 @@ def test_makefile_recipes_use_tab_indentation() -> None:
 @pytest.mark.parametrize(
     ("module_name", "kwargs"),
     [
+        # src.01_build_features is implemented (Milestone 1) -> see test_feature_engineering.py
         (
             "src.02_train_model",
             {
