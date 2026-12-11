@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
 
 import mlflow
 import pandas as pd
 import psycopg2
-from evidently import Report
-from evidently.metrics import MissingValueCount, ValueDrift
-from evidently.presets import DataDriftPreset
 from mlflow import MlflowClient
 from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
 
@@ -23,134 +19,20 @@ from src.common.config import (
     PUSHGATEWAY_JOB_NAME,
     Settings,
 )
-
-FEATURE_COLUMNS = [
-    "department",
-    "seniority_level",
-    "work_mode",
-    "hourly_rate_eur",
-    "compa_ratio",
-    "tenure_years",
-    "months_since_promotion",
-    "distance_km",
-    "daily_hours",
-    "is_weekend_work",
-    "billable_ratio",
-    "enps_score",
-    "work_life_balance",
-    "compensation_fairness",
-    "manager_support",
-    "career_growth",
-]
-
-FEATURE_PSI_THRESHOLD = 0.1
-DATASET_DRIFT_THRESHOLD = 0.3
-PREDICTION_DRIFT_THRESHOLD = 0.2
-CRITICAL_HOURS_PSI = 1.0
+from src.common.drift import (
+    MONITORED_COLUMNS,
+    PREDICTION_COL,
+    DriftMeasurement,
+    DriftRun,
+    DriftVerdict,
+    judge_drift,
+    measure_drift,
+)
 
 
-def calculate_drift(reference, current, report_path):
-    """Calculate PSI and save Evidently HTML report."""
-
-    columns = FEATURE_COLUMNS + ["prediction_proba"]
-
-    reference_data = reference[columns].copy()
-    current_data = current[columns].copy()
-
-    report = Report(
-        [
-            DataDriftPreset(
-                columns=FEATURE_COLUMNS,
-                method="psi",
-                threshold=FEATURE_PSI_THRESHOLD,
-                drift_share=DATASET_DRIFT_THRESHOLD,
-            ),
-            ValueDrift(
-                column="prediction_proba",
-                method="psi",
-                threshold=PREDICTION_DRIFT_THRESHOLD,
-            ),
-            MissingValueCount(
-                column="enps_score",
-            ),
-        ],
-        include_tests=True,
-    )
-
-    print("Running Evidently analysis...", flush=True)
-
-    snapshot = report.run(
-        reference_data=reference_data,
-        current_data=current_data,
-    )
-
-    report_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    snapshot.save_html(str(report_path))
-
-    print("HTML report saved:", report_path)
-
-    result = snapshot.dict()
-
-    feature_psi = {}
-    drift_share = None
-
-    for metric in result["metrics"]:
-        name = metric.get("metric_name", "")
-        config = metric.get("config", {})
-        value = metric.get("value")
-
-        if "DriftedColumnsCount" in name:
-            drift_share = float(value["share"])
-
-        elif "ValueDrift" in name:
-            column = config.get("column")
-
-            if column is not None:
-                feature_psi[column] = float(value)
-
-    missing = set(columns) - set(feature_psi)
-
-    if missing:
-        raise RuntimeError(f"Missing Evidently PSI metrics: {missing}")
-
-    if drift_share is None:
-        raise RuntimeError("Evidently dataset drift share not found.")
-
-    if not all(math.isfinite(value) for value in feature_psi.values()):
-        raise RuntimeError("Invalid PSI values.")
-
-    prediction_psi = feature_psi.pop("prediction_proba")
-
-    max_feature_psi = max(feature_psi.values())
-
-    # Dataset drift or prediction drift.
-    # Also alert on severe drift of critical daily_hours.
-    drift_detected = bool(
-        drift_share >= DATASET_DRIFT_THRESHOLD
-        or prediction_psi >= PREDICTION_DRIFT_THRESHOLD
-        or feature_psi["daily_hours"] >= CRITICAL_HOURS_PSI
-    )
-
-    missing_ratios = {column: float(current[column].isna().mean()) for column in columns}
-
-    return {
-        "dataset_drift_detected": drift_detected,
-        "drifted_features_share": drift_share,
-        "max_feature_psi": max_feature_psi,
-        "prediction_drift_score": prediction_psi,
-        "enps_missing_ratio": missing_ratios["enps_score"],
-        "daily_hours_mean": float(current["daily_hours"].mean()),
-        "mean_predicted_prob": float(current["prediction_proba"].mean()),
-        "feature_psi": feature_psi,
-        "missing_ratios": missing_ratios,
-    }
-
-
-def publish_prometheus(metrics, batch_name, settings):
+def publish_prometheus(
+    m: DriftMeasurement, verdict: DriftVerdict, batch_name: str, settings: Settings
+) -> None:
     """Publish monitoring metrics to Pushgateway."""
 
     registry = CollectorRegistry()
@@ -161,7 +43,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    drift_gauge.set(int(metrics["dataset_drift_detected"]))
+    drift_gauge.set(int(verdict.dataset_drift_detected))
 
     share_gauge = Gauge(
         METRIC_DATASET_DRIFT_SHARE,
@@ -169,7 +51,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    share_gauge.set(metrics["drifted_features_share"])
+    share_gauge.set(m.drifted_features_share)
 
     prediction_gauge = Gauge(
         METRIC_PREDICTION_DRIFT_SCORE,
@@ -177,7 +59,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    prediction_gauge.set(metrics["prediction_drift_score"])
+    prediction_gauge.set(m.prediction_psi)
 
     psi_gauge = Gauge(
         METRIC_DATA_DRIFT_PSI,
@@ -186,7 +68,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    for feature, value in metrics["feature_psi"].items():
+    for feature, value in m.feature_psi.items():
         psi_gauge.labels(feature=feature).set(value)
 
     missing_gauge = Gauge(
@@ -196,7 +78,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    for feature, value in metrics["missing_ratios"].items():
+    for feature, value in m.missing_ratios.items():
         missing_gauge.labels(feature=feature).set(value)
 
     probability_gauge = Gauge(
@@ -205,7 +87,7 @@ def publish_prometheus(metrics, batch_name, settings):
         registry=registry,
     )
 
-    probability_gauge.set(metrics["mean_predicted_prob"])
+    probability_gauge.set(m.mean_predicted_prob)
 
     push_to_gateway(
         settings.pushgateway_url,
@@ -220,52 +102,10 @@ def publish_prometheus(metrics, batch_name, settings):
     print("Prometheus metrics published successfully.")
 
 
-def save_to_postgres(
-    metrics,
-    batch_name,
-    model_name,
-    model_version,
-    report_path,
-    settings,
-):
-    """Save monitoring run to PostgreSQL."""
-
-    sql = """
-        INSERT INTO drift_runs (
-            batch_name,
-            model_name,
-            model_version,
-            dataset_drift_detected,
-            drifted_features_share,
-            max_feature_psi,
-            prediction_drift_score,
-            enps_missing_ratio,
-            daily_hours_mean,
-            mean_predicted_prob,
-            report_path
-        )
-        VALUES (
-            %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s
-        )
-    """
-
-    values = (
-        batch_name,
-        model_name,
-        str(model_version),
-        metrics["dataset_drift_detected"],
-        metrics["drifted_features_share"],
-        metrics["max_feature_psi"],
-        metrics["prediction_drift_score"],
-        metrics["enps_missing_ratio"],
-        metrics["daily_hours_mean"],
-        metrics["mean_predicted_prob"],
-        str(report_path),
-    )
-
+def save_to_postgres(drift_run: DriftRun, settings: Settings) -> None:
+    """Insert the audit row into mlops_monitoring.drift_runs."""
+    sql, values = drift_run.insert_statement()
     connection = psycopg2.connect(settings.monitoring_postgres_dsn)
-
     try:
         with connection:
             with connection.cursor() as cursor:
@@ -310,7 +150,7 @@ def run(
     reference = pd.read_parquet(reference_path)
     current = pd.read_parquet(current_path)
 
-    required_columns = FEATURE_COLUMNS + ["prediction_proba"]
+    required_columns = MONITORED_COLUMNS + [PREDICTION_COL]
 
     for name, frame in [
         ("reference", reference),
@@ -327,79 +167,45 @@ def run(
     print("Reference rows:", len(reference))
     print("Current rows:", len(current))
 
-    # Calculate monitoring metrics
-    metrics = calculate_drift(
-        reference,
-        current,
-        html_report_path,
-    )
+    # Measure (Evidently) and decide (pure rules)
+    measurement = measure_drift(reference, current, html_report_path)
+    verdict = judge_drift(measurement)
 
-    # Export metrics
-    publish_prometheus(
-        metrics,
-        batch_name,
-        settings,
-    )
-
-    # Save audit history
+    # Export metrics and audit row
+    publish_prometheus(measurement, verdict, batch_name, settings)
     save_to_postgres(
-        metrics,
-        batch_name,
-        settings.mlflow_model_name,
-        champion.version,
-        html_report_path,
+        DriftRun.of(
+            batch_name,
+            settings.mlflow_model_name,
+            champion.version,
+            measurement,
+            verdict,
+            html_report_path,
+        ),
         settings,
     )
 
     # Print summary
-    status = "DRIFT ALERT" if metrics["dataset_drift_detected"] else "STABLE"
-
     print("\n" + "=" * 60)
     print("MONITORING SUMMARY")
     print("=" * 60)
-
     print("Batch:", batch_name)
-    print("Status:", status)
-
-    print(
-        "Drifted features share:",
-        f"{metrics['drifted_features_share']:.2%}",
-    )
-
-    print(
-        "Maximum feature PSI:",
-        f"{metrics['max_feature_psi']:.4f}",
-    )
-
-    print(
-        "Prediction drift PSI:",
-        f"{metrics['prediction_drift_score']:.4f}",
-    )
-
-    print(
-        "Daily hours PSI:",
-        f"{metrics['feature_psi']['daily_hours']:.4f}",
-    )
-
-    print(
-        "Mean daily hours:",
-        f"{metrics['daily_hours_mean']:.4f}",
-    )
-
-    print(
-        "Missing eNPS ratio:",
-        f"{metrics['enps_missing_ratio']:.2%}",
-    )
-
-    print(
-        "Mean predicted churn probability:",
-        f"{metrics['mean_predicted_prob']:.4f}",
-    )
+    print("Status:", "DRIFT ALERT" if verdict.dataset_drift_detected else "STABLE")
+    print("Data quality:", "ALERT" if verdict.data_quality_alert else "OK")
+    for reason in verdict.reasons:
+        print("  -", reason)
+    print("Drifted features share:", f"{measurement.drifted_features_share:.2%}")
+    print("Maximum feature PSI:", f"{measurement.max_feature_psi:.4f}")
+    print("Prediction drift PSI:", f"{measurement.prediction_psi:.4f}")
+    print("Daily hours PSI:", f"{measurement.feature_psi['daily_hours']:.4f}")
+    print("Mean daily hours:", f"{measurement.daily_hours_mean:.4f}")
+    print("Missing eNPS ratio:", f"{measurement.missing_ratios['enps_score']:.2%}")
+    print("Mean predicted churn probability:", f"{measurement.mean_predicted_prob:.4f}")
 
     print("\nFEATURE PSI VALUES")
 
     for feature, psi in sorted(
-        metrics["feature_psi"].items(),
+        measurement.feature_psi.items(),
         key=lambda item: item[1],
         reverse=True,
     ):
