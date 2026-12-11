@@ -173,15 +173,25 @@ training script, recomputes the same rolling windows in PySpark (`rowsBetween(-6
 The reference for monitoring is `T0` scored by the same champion
 (`data/predictions_T0_reference.parquet`), so `prediction_proba` can be compared with PSI.
 
-`src/04_drift_monitoring.py` runs Evidently 0.7 (`DataDriftPreset(method="psi")` on the 16 raw
-input columns, `ValueDrift("prediction_proba", method="psi")`, `MissingValueCount("enps_score")`),
-pushes the metrics to Pushgateway (`job="corptech_churn_drift"`, `grouping_key={"batch": ...}`)
-and inserts one row into `mlops_monitoring.drift_runs`.
+`src/04_drift_monitoring.py` orchestrates one monitoring run with the Drift verdict module
+`src/common/drift.py`:
+
+1. `measure_drift` runs Evidently 0.7 (`DataDriftPreset(method="psi")` on the 16 raw input
+   columns, `ValueDrift("prediction_proba", method="psi")`, `MissingValueCount("enps_score")`),
+   saves the HTML report and returns a plain `DriftMeasurement`.
+2. `judge_drift` applies the alert rules below to those numbers. It is pure (no I/O), so every
+   rule and threshold is unit-tested with plain numbers. It returns a `DriftVerdict` with the rules
+   that fired, which the run prints under the status.
+3. The run pushes the metrics to Pushgateway (`job="corptech_churn_drift"`,
+   `grouping_key={"batch": ...}`) and inserts one `DriftRun` row into `mlops_monitoring.drift_runs`.
+   A test keeps the `DriftRun` fields equal to the table columns in `init-databases.sql`.
 
 **Thresholds:** a column drifts when PSI ≥ `0.1`. `dataset_drift_detected = 1` when the drifted share
 ≥ `0.3`, **or** prediction PSI ≥ `0.2`, **or** `daily_hours` PSI ≥ `1.0` (critical business feature).
 Grafana alerts: *Dataset Drift Detected* (`mlops_dataset_drift_detected > 0`) and
-*Upstream eNPS Missing Values Spike* (`enps_score` missing ratio > `5%`).
+*Upstream eNPS Missing Values Spike* (`enps_score` missing ratio > `5%`). The verdict reports the
+same eNPS rule as `data_quality_alert`, and a test keeps the Grafana threshold equal to the Python
+constant.
 
 | Batch | Dataset Drift Detected | Drifted Features Share | Prediction Drift PSI | `enps_score` Missing Ratio | Mean `daily_hours` | Mean Predicted Churn Prob |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
