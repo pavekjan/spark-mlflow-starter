@@ -91,14 +91,40 @@ def test_makefile_recipes_use_tab_indentation() -> None:
             raise AssertionError(f"Makefile recipe line uses spaces instead of TAB: {line!r}")
 
 
-def test_drift_monitoring_skeleton_raises_not_implemented() -> None:
+def test_drift_monitoring_flags_hours_shift_and_enps_nulls(tmp_path: Path) -> None:
+    import numpy as np
+    import pandas as pd
+
     module = importlib.import_module("src.04_drift_monitoring")
-    with pytest.raises(NotImplementedError):
-        module.run(
-            reference_path=Path("data/raw_T0_train.parquet"),
-            current_path=Path("data/predictions_T1_normal.parquet"),
-            batch_name="T1_normal",
+    rng = np.random.default_rng(0)
+    n = 2000
+
+    def frame(hours_factor: float, enps_null_share: float) -> pd.DataFrame:
+        df = pd.DataFrame(
+            {
+                col: rng.normal(5.0, 1.0, n)
+                for col in module.FEATURE_COLUMNS
+                if col not in {"department", "seniority_level", "work_mode"}
+            }
         )
+        df["department"] = rng.choice(["Data", "Sales"], n)
+        df["seniority_level"] = rng.choice(["Junior", "Senior"], n)
+        df["work_mode"] = rng.choice(["Hybrid", "Remote"], n)
+        df["daily_hours"] *= hours_factor
+        df.loc[: int(n * enps_null_share) - 1, "enps_score"] = np.nan
+        df["prediction_proba"] = rng.uniform(0, 0.1, n)
+        return df
+
+    reference = frame(1.0, 0.0)
+    stable = module.calculate_drift(reference, frame(1.0, 0.0), tmp_path / "t1.html")
+    drifted = module.calculate_drift(reference, frame(1.4, 0.15), tmp_path / "t2.html")
+
+    assert not stable["dataset_drift_detected"]
+    assert stable["enps_missing_ratio"] == 0.0
+    assert drifted["dataset_drift_detected"]
+    assert drifted["feature_psi"]["daily_hours"] >= module.CRITICAL_HOURS_PSI
+    assert drifted["enps_missing_ratio"] == pytest.approx(0.15)
+    assert (tmp_path / "t2.html").exists()
 
 
 def test_docker_compose_and_spark_dockerfile_settings() -> None:
