@@ -126,9 +126,7 @@ docker compose logs -f grafana mlflow
   ```bash
   curl -X DELETE http://localhost:9091/metrics/job/corptech_churn_drift/batch/T2_drift
   ```
-  Restore it by re-running the `T2_drift` line of `make monitor`. Check rule states with:
-  ```bash
-  curl -s -u admin:admin http://localhost:3000/api/prometheus/grafana/api/v1/rules
-  ```
+  Restore it by re-running the `T2_drift` line of `make monitor`. Check rule states in Grafana:
+  `http://localhost:3000/alerting/list?view=state` (Firing / Pending / Normal).
 - **Alert or dashboard changes** in `infra/grafana/provisioning/` are read at start-up only:
   `docker compose restart grafana`.
