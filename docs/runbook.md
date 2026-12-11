@@ -103,4 +103,30 @@ make lint
 docker compose logs -f grafana mlflow
 ```
 
-<!-- TODO (Student): Add notes on any port conflicts, Feast S3 registry debugging, or Grafana alert reload steps you encountered. -->
+### 5.1 Operational notes
+
+- **Postgres host port is `5433`.** `POSTGRES_PORT=5433` only changes the host mapping. Inside
+  `spark-jupyter` the scripts connect to `postgres:5432`.
+- **Audit table timestamp column is `evaluated_at`.** The query in `SANITY_CHECKS.md` uses
+  `created_at`, which does not exist. Use:
+  ```bash
+  docker compose exec -T postgres psql -U mlops -d mlops_monitoring -c \
+    "SELECT id, batch_name, dataset_drift_detected, round(max_feature_psi::numeric, 3) AS max_psi, round(enps_missing_ratio::numeric, 3) AS enps_null, evaluated_at FROM drift_runs ORDER BY id;"
+  ```
+- **`make monitor` scores `T0` first.** It writes `data/predictions_T0_reference.parquet` with the
+  current champion, so the reference has `prediction_proba` for the prediction-drift PSI. Re-run
+  `make monitor` after every champion change.
+- **Feast registry lives in MinIO** (`s3://feast-offline/registry/registry.db`). If
+  `feast -c feature_repo feature-views list` is empty, re-run `make build-features` (it applies the
+  definitions and materializes Redis). Check the bucket with the MinIO console
+  (`http://localhost:9001`).
+- **Grafana alerts use `max(...)` across all batches.** While any batch group in Pushgateway has
+  drift, the alert keeps firing. To show one batch alone, delete the other group and wait
+  ~10–20 s (Prometheus scrape 5 s, rule evaluation 10 s):
+  ```bash
+  curl -X DELETE http://localhost:9091/metrics/job/corptech_churn_drift/batch/T2_drift
+  ```
+  Restore it by re-running the `T2_drift` line of `make monitor`. Check rule states in Grafana:
+  `http://localhost:3000/alerting/list?view=state` (Firing / Pending / Normal).
+- **Alert or dashboard changes** in `infra/grafana/provisioning/` are read at start-up only:
+  `docker compose restart grafana`.

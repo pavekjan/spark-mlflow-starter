@@ -1,0 +1,2 @@
+# Local Grafana default (admin/admin, see docker-compose.yml) in a runbook example, removed in a later commit.
+ef554f3f3c7c16a62f40c2478dcb304211f7042a:docs/runbook.md:curl-auth-user:127

@@ -18,9 +18,15 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 from mlflow.models import infer_signature
 from sklearn.compose import ColumnTransformer
+from sklearn.frozen import FrozenEstimator
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
+from sklearn.metrics import confusion_matrix, f1_score, make_scorer, roc_auc_score
+from sklearn.model_selection import (
+    FixedThresholdClassifier,
+    TimeSeriesSplit,
+    TunedThresholdClassifierCV,
+)
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -38,6 +44,11 @@ CATEGORICAL_FEATURES = [
     "seniority_level",
     "work_mode",
 ]
+
+# Threshold search: candidate thresholds per model and chronological CV folds on the
+# training period only (validation stays untouched for the champion gate).
+THRESHOLD_CANDIDATES = 200
+THRESHOLD_CV_SPLITS = 3
 
 TRUSTED_TYPES = [
     "numpy.dtype",
@@ -166,6 +177,40 @@ def create_preprocessor(feature_names):
     )
 
 
+def business_profit(y_true, y_pred) -> float:
+    """Business Profit (EUR) = TP * 13,000 - FP * 2,000."""
+
+    _, fp, _, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+
+    return float(tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR)
+
+
+def tune_profit_threshold(pipeline, X_train, y_train):
+    """Fit the pipeline and pick the decision threshold that maximizes Business Profit.
+
+    The threshold is chosen with chronological CV inside the training period
+    (X_train must be sorted by event_timestamp). The returned model is the pipeline
+    refit on all training rows, wrapped with the fixed threshold, so the threshold
+    travels with the registered model and inference only calls predict().
+    """
+
+    tuner = TunedThresholdClassifierCV(
+        pipeline,
+        scoring=make_scorer(business_profit),
+        thresholds=THRESHOLD_CANDIDATES,
+        cv=TimeSeriesSplit(n_splits=THRESHOLD_CV_SPLITS),
+        refit=True,
+    ).fit(X_train, y_train)
+
+    model = FixedThresholdClassifier(
+        FrozenEstimator(tuner.estimator_),
+        threshold=float(tuner.best_threshold_),
+        response_method="predict_proba",
+    ).fit(X_train, y_train)
+
+    return model, float(tuner.best_threshold_), float(tuner.best_score_)
+
+
 def evaluate_model(model, X_val, y_val):
     """Calculate validation and business metrics."""
 
@@ -178,8 +223,6 @@ def evaluate_model(model, X_val, y_val):
         labels=[0, 1],
     ).ravel()
 
-    business_profit = tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR
-
     return {
         "roc_auc": float(roc_auc_score(y_val, probabilities)),
         "f1": float(
@@ -189,7 +232,7 @@ def evaluate_model(model, X_val, y_val):
                 zero_division=0,
             )
         ),
-        "business_profit_eur": float(business_profit),
+        "business_profit_eur": business_profit(y_val, predictions),
         "true_positives": int(tp),
         "false_positives": int(fp),
         "true_negatives": int(tn),
@@ -246,7 +289,7 @@ def train_candidate(
 ):
     """Train and log a candidate model."""
 
-    model = Pipeline(
+    pipeline = Pipeline(
         [
             (
                 "preprocessor",
@@ -259,7 +302,11 @@ def train_candidate(
     with mlflow.start_run(run_name=model_name) as run:
         print(f"\nTraining {model_name}...", flush=True)
 
-        model.fit(X_train, y_train)
+        model, threshold, cv_profit = tune_profit_threshold(
+            pipeline,
+            X_train,
+            y_train,
+        )
 
         metrics = evaluate_model(
             model,
@@ -273,22 +320,32 @@ def train_candidate(
             {
                 "model_family": model_name,
                 "cutoff_date": cutoff_date,
-                "decision_threshold": 0.5,
+                "threshold_tuning": "TunedThresholdClassifierCV(business_profit, TimeSeriesSplit)",
+                "threshold_cv_splits": THRESHOLD_CV_SPLITS,
                 "training_rows": len(X_train),
                 "validation_rows": len(X_val),
                 "number_of_features": len(feature_names),
             }
         )
 
-        mlflow.log_metrics(metrics)
+        mlflow.log_metrics(
+            {
+                **metrics,
+                "decision_threshold": threshold,
+                "cv_business_profit_eur": cv_profit,
+            }
+        )
 
         mlflow.log_dict(
             {"features": feature_names},
             "features.json",
         )
 
-        log_feature_importance(model, model_name)
+        # model.estimator = FrozenEstimator wrapping the fitted pipeline.
+        log_feature_importance(model.estimator.estimator, model_name)
 
+        print(f"Decision threshold (profit-tuned): {threshold:.4f}")
+        print(f"CV Business Profit (train period): {cv_profit:,.0f} EUR")
         print(f"ROC AUC: {metrics['roc_auc']:.4f}")
         print(f"F1: {metrics['f1']:.4f}")
         print(f"Business Profit: {metrics['business_profit_eur']:,.0f} EUR")
@@ -451,6 +508,9 @@ def run(
 
     # 2. Chronological train/validation split
     cutoff = pd.Timestamp(cutoff_date, tz="UTC")
+
+    # Sorted, so TimeSeriesSplit folds for threshold tuning are chronological.
+    df = df.sort_values("event_timestamp", kind="stable").reset_index(drop=True)
 
     train = df[df["event_timestamp"] < cutoff]
     val = df[df["event_timestamp"] >= cutoff]
