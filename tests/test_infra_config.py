@@ -91,44 +91,14 @@ def test_makefile_recipes_use_tab_indentation() -> None:
             raise AssertionError(f"Makefile recipe line uses spaces instead of TAB: {line!r}")
 
 
-@pytest.mark.parametrize(
-    ("module_name", "kwargs"),
-    [
-        # src.01_build_features is implemented (Milestone 1) -> see test_feature_engineering.py
-        (
-            "src.02_train_model",
-            {
-                "entity_input": Path("data/raw_T0_train.parquet"),
-                "feast_repo": Path("feature_repo"),
-                "experiment_name": "test",
-                "model_name": "test_model",
-                "champion_alias": "champion",
-                "cutoff_date": "2026-05-15",
-            },
-        ),
-        (
-            "src.03_batch_inference",
-            {
-                "input_path": Path("data/raw_T1_prod_normal.parquet"),
-                "output_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-                "model_uri": "models:/corptech_employee_churn@champion",
-            },
-        ),
-        (
-            "src.04_drift_monitoring",
-            {
-                "reference_path": Path("data/raw_T0_train.parquet"),
-                "current_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-            },
-        ),
-    ],
-)
-def test_student_skeletons_raise_not_implemented(module_name: str, kwargs: dict) -> None:
-    module = importlib.import_module(module_name)
+def test_drift_monitoring_skeleton_raises_not_implemented() -> None:
+    module = importlib.import_module("src.04_drift_monitoring")
     with pytest.raises(NotImplementedError):
-        module.run(**kwargs)
+        module.run(
+            reference_path=Path("data/raw_T0_train.parquet"),
+            current_path=Path("data/predictions_T1_normal.parquet"),
+            batch_name="T1_normal",
+        )
 
 
 def test_docker_compose_and_spark_dockerfile_settings() -> None:
