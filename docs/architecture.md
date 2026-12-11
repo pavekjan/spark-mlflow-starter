@@ -49,8 +49,14 @@ history the window is shorter (partial window, mean over the available days).
 `tests/test_feature_engineering.py::test_rolling_features_are_leak_free` proves it: it
 overwrites all rows after a cutoff date and asserts that features before the cutoff do not change.
 
-The same function is shared with batch inference (Milestone 3), so training and serving
-features are computed by identical code (no training/serving skew).
+Training (`01_build_features`) and batch inference (`03_batch_inference`) both call one entry
+point, `build_features(batch)`, so the features are computed by identical code (no
+training/serving skew in the feature logic).
+
+**Known limit:** the windows only see rows of the file being processed. A production batch has
+19 days, so its first 29 days of 30-day windows (all of `T1` and `T2`) are partial, while most
+training rows have full windows. This lowers the batch probabilities and is part of the `T2`
+prediction PSI.
 
 ### 2.2 Feast definitions (`feature_repo/features.py`)
 
@@ -168,7 +174,7 @@ Evidence: [threshold-tuned runs](screenshots/m2_mlflow/05_compare_runs_profit_th
 ## 4. Drift Monitoring, Alert Thresholds & Incident Diagnosis (Milestones 3–4)
 
 `src/03_batch_inference.py` loads only `models:/corptech_employee_churn@champion`, imports nothing from the
-training script, recomputes the same rolling windows in PySpark (`rowsBetween(-6, 0)` / `(-29, 0)`) and writes
+training script, computes features with the same `build_features` as training (`rowsBetween(-6, 0)` / `(-29, 0)`) and writes
 `data/predictions_T1_normal.parquet` and `data/predictions_T2_drift.parquet` (20,781 rows each).
 The reference for monitoring is `T0` scored by the same champion
 (`data/predictions_T0_reference.parquet`), so `prediction_proba` can be compared with PSI.

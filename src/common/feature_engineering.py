@@ -1,13 +1,20 @@
-"""Shared, leak-free feature engineering used by training (M1/M2) and batch inference (M3).
+"""Feature pipeline: raw daily snapshots -> model features.
 
-Keeping the rolling-window logic in ONE place guarantees that offline training features
-and production inference features are computed identically (no training/serving skew).
+``build_features`` is the one entry point used by training (``01_build_features``) and
+batch inference (``03_batch_inference``), so both compute the rolling windows with the
+same code (no training/serving skew in the feature logic).
 """
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
+import pandas as pd
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
+
+from src.common.spark_session import get_spark_session
 
 ENTITY_KEY = "emp_id"
 TIMESTAMP_COL = "event_timestamp"
@@ -43,8 +50,51 @@ NUMERIC_PROFILE_FEATURES: list[str] = [
 # Full feature list exposed by the Feast FeatureView (order matters for consistency).
 FEATURE_COLUMNS: list[str] = CATEGORICAL_FEATURES + NUMERIC_PROFILE_FEATURES + ROLLING_FEATURES
 
+# Columns of the Feast offline feature table.
+FEATURE_TABLE_COLUMNS: list[str] = [
+    ENTITY_KEY,
+    TIMESTAMP_COL,
+    CREATED_TIMESTAMP_COL,
+    *FEATURE_COLUMNS,
+]
 
-def compute_rolling_features(raw_df: DataFrame) -> DataFrame:
+
+def build_features(batch: Path | str) -> pd.DataFrame:
+    """Return the batch rows with all raw columns plus the rolling model features.
+
+    ``batch`` is a Parquet path with one row per employee per day. The windows only see
+    rows of this batch, so the first days of a short batch get partial windows.
+
+    The result has exactly the batch rows, sorted by ``emp_id, event_timestamp``, with
+    UTC-aware timestamps, numeric profile features as float64, rolling counts as int64 and
+    a ``created_timestamp`` column. ``FEATURE_TABLE_COLUMNS`` selects the Feast table.
+    """
+    spark = get_spark_session("feature_pipeline")
+    raw_sdf = spark.read.parquet(str(batch))
+
+    features_sdf = _compute_rolling_features(raw_sdf).withColumn(
+        CREATED_TIMESTAMP_COL, F.current_timestamp()
+    )
+    for col in NUMERIC_PROFILE_FEATURES:
+        features_sdf = features_sdf.withColumn(col, F.col(col).cast("double"))
+
+    # Hand over to pandas via a temporary Parquet file: independent of Spark<->Arrow JVM
+    # quirks (toPandas() with Arrow breaks on some Java versions).
+    with tempfile.TemporaryDirectory(prefix="features_") as tmp_dir:
+        features_sdf.coalesce(1).write.mode("overwrite").parquet(tmp_dir + "/out")
+        features_pdf = pd.read_parquet(tmp_dir + "/out")
+    features_pdf = features_pdf.sort_values([ENTITY_KEY, TIMESTAMP_COL], ignore_index=True)
+
+    # Spark returns naive timestamps in the session time zone (UTC) -> make them tz-aware.
+    for col in (TIMESTAMP_COL, CREATED_TIMESTAMP_COL):
+        ts = pd.to_datetime(features_pdf[col])
+        ts = ts.dt.tz_localize("UTC") if ts.dt.tz is None else ts.dt.tz_convert("UTC")
+        features_pdf[col] = ts
+
+    return features_pdf
+
+
+def _compute_rolling_features(raw_df: DataFrame) -> DataFrame:
     """Add leak-free 7-day / 30-day rolling features per employee.
 
     Each window is ordered by ``event_timestamp`` and bounded by ``rowsBetween(-N, 0)``:
@@ -68,15 +118,4 @@ def compute_rolling_features(raw_df: DataFrame) -> DataFrame:
             F.sum(F.col("is_weekend_work").cast("long")).over(last_30d).cast("long"),
         )
         .withColumn("avg_billable_ratio_30d", F.avg("billable_ratio").over(last_30d))
-    )
-
-
-def select_feature_table(features_df: DataFrame) -> DataFrame:
-    """Project the Feast offline table: entity key, timestamps and feature columns."""
-    feature_cols = [
-        F.col(c).cast("double").alias(c) if c in NUMERIC_PROFILE_FEATURES else F.col(c)
-        for c in FEATURE_COLUMNS
-    ]
-    return features_df.withColumn(CREATED_TIMESTAMP_COL, F.current_timestamp()).select(
-        ENTITY_KEY, TIMESTAMP_COL, CREATED_TIMESTAMP_COL, *feature_cols
     )
