@@ -7,58 +7,9 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
-from pyspark.sql import functions as F
-from pyspark.sql.window import Window
 
 from src.common.config import Settings
-from src.common.spark_session import get_spark_session
-
-
-def build_features(input_path: Path) -> pd.DataFrame:
-    """Compute rolling features for a production batch."""
-
-    spark = get_spark_session("Employee Churn Inference")
-
-    try:
-        df = spark.read.parquet(str(input_path))
-
-        # Rolling windows per employee
-        window_7d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-6, 0)
-
-        window_30d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-29, 0)
-
-        # Match training features
-        df = (
-            df.withColumn(
-                "avg_daily_hours_7d",
-                F.avg("daily_hours").over(window_7d),
-            )
-            .withColumn(
-                "avg_daily_hours_30d",
-                F.avg("daily_hours").over(window_30d),
-            )
-            .withColumn(
-                "overtime_days_7d",
-                F.sum(F.when(F.col("daily_hours") > 9.0, 1).otherwise(0)).over(window_7d),
-            )
-            .withColumn(
-                "weekend_work_days_30d",
-                F.sum("is_weekend_work").over(window_30d),
-            )
-            .withColumn(
-                "avg_billable_ratio_30d",
-                F.avg("billable_ratio").over(window_30d),
-            )
-            .withColumn(
-                "created_timestamp",
-                F.current_timestamp(),
-            )
-        )
-
-        return df.toPandas()
-
-    finally:
-        spark.stop()
+from src.common.feature_engineering import build_features
 
 
 def run(
@@ -84,11 +35,6 @@ def run(
     print("\nBuilding features...", flush=True)
 
     df = build_features(input_path)
-
-    df["event_timestamp"] = pd.to_datetime(
-        df["event_timestamp"],
-        utc=True,
-    )
 
     print("Input rows:", len(df))
 

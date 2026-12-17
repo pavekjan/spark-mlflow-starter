@@ -4,7 +4,8 @@ Pipeline:
 1. Read the raw daily snapshots (default ``data/raw_T0_train.parquet``) with PySpark.
 2. Compute leak-free rolling 7d / 30d behavioural features per ``emp_id`` with
    ``Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-N, 0)``
-   (shared logic in ``src/common/feature_engineering.py``, reused by batch inference).
+   (``build_features`` in ``src/common/feature_engineering.py``, the same entry point
+   batch inference uses).
 3. Write the offline feature table as a single UTC-timestamped Parquet file to MinIO
    (``s3://feast-offline/features/employee_churn_features.parquet``).
 4. Unless ``--skip-materialize``: ``feast apply`` the definitions, materialize the latest
@@ -14,7 +15,6 @@ Pipeline:
 from __future__ import annotations
 
 import argparse
-import tempfile
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -25,15 +25,13 @@ import pandas as pd
 from feature_repo.features import OFFLINE_FEATURES_URI
 from src.common.config import Settings
 from src.common.feature_engineering import (
-    CREATED_TIMESTAMP_COL,
     ENTITY_KEY,
     FEATURE_COLUMNS,
+    FEATURE_TABLE_COLUMNS,
     ROLLING_FEATURES,
     TIMESTAMP_COL,
-    compute_rolling_features,
-    select_feature_table,
+    build_features,
 )
-from src.common.spark_session import get_spark_session
 
 FEATURE_VIEW_NAME = "employee_churn_features"
 FEATURE_REFS = [f"{FEATURE_VIEW_NAME}:{name}" for name in FEATURE_COLUMNS]
@@ -43,23 +41,8 @@ FEATURE_REFS = [f"{FEATURE_VIEW_NAME}:{name}" for name in FEATURE_COLUMNS]
 # 1-2. PySpark feature engineering
 # --------------------------------------------------------------------------------------
 def build_feature_frame(input_path: Path) -> pd.DataFrame:
-    """Compute rolling features in PySpark and return them as a UTC-aware pandas frame."""
-    spark = get_spark_session("01_build_features")
-    raw_df = spark.read.parquet(str(input_path))
-    features_sdf = select_feature_table(compute_rolling_features(raw_df))
-
-    # Hand the result over to pandas via a temporary Parquet file: fast, and independent of
-    # Spark<->Arrow JVM quirks (toPandas() with Arrow breaks on some Java versions).
-    with tempfile.TemporaryDirectory(prefix="features_") as tmp_dir:
-        features_sdf.coalesce(1).write.mode("overwrite").parquet(tmp_dir + "/out")
-        features_pdf = pd.read_parquet(tmp_dir + "/out")
-    features_pdf = features_pdf.sort_values([ENTITY_KEY, TIMESTAMP_COL], ignore_index=True)
-
-    # Spark returns naive timestamps in the session time zone (UTC) -> make them tz-aware.
-    for col in (TIMESTAMP_COL, CREATED_TIMESTAMP_COL):
-        ts = pd.to_datetime(features_pdf[col])
-        ts = ts.dt.tz_localize("UTC") if ts.dt.tz is None else ts.dt.tz_convert("UTC")
-        features_pdf[col] = ts
+    """Compute the Feast offline feature table (UTC-aware pandas) for the raw snapshots."""
+    features_pdf = build_features(input_path)[FEATURE_TABLE_COLUMNS]
 
     print(
         f"[features] {len(features_pdf):,} rows | {features_pdf[ENTITY_KEY].nunique():,} "
