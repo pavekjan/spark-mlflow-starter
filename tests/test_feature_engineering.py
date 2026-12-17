@@ -1,4 +1,5 @@
-"""Milestone 1 tests: leak-free PySpark rolling features and a local Feast round trip."""
+"""Feature pipeline tests (build_features): rolling windows, leak-freedom, schema and a
+local Feast round trip."""
 
 from __future__ import annotations
 
@@ -13,11 +14,10 @@ import pytest
 
 from src.common.feature_engineering import (
     ENTITY_KEY,
-    FEATURE_COLUMNS,
+    FEATURE_TABLE_COLUMNS,
     ROLLING_FEATURES,
     TIMESTAMP_COL,
-    compute_rolling_features,
-    select_feature_table,
+    build_features,
 )
 
 N_DAYS = 45
@@ -88,25 +88,31 @@ def pandas_reference(raw: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="module", autouse=True)
 def spark():
+    """One local[1] session; build_features reuses it via getOrCreate."""
     from src.common.spark_session import get_spark_session
 
     session = get_spark_session("test_feature_engineering", master="local[1]")
     yield session
 
 
-def spark_features(spark, raw: pd.DataFrame) -> pd.DataFrame:
-    sdf = compute_rolling_features(spark.createDataFrame(raw))
-    pdf = sdf.select(ENTITY_KEY, TIMESTAMP_COL, *ROLLING_FEATURES).collect()
-    out = pd.DataFrame([r.asDict() for r in pdf])
-    out[TIMESTAMP_COL] = pd.to_datetime(out[TIMESTAMP_COL]).dt.tz_localize(None)
-    return out.sort_values([ENTITY_KEY, TIMESTAMP_COL]).reset_index(drop=True)
+def features(tmp_path: Path, batch: pd.DataFrame) -> pd.DataFrame:
+    """Write a raw frame to Parquet and run it through the build_features interface."""
+    batch_path = tmp_path / f"batch_{id(batch)}.parquet"
+    batch.to_parquet(batch_path, index=False)
+    return build_features(batch_path)
 
 
-def test_rolling_features_match_pandas_reference(spark) -> None:
+def naive(df: pd.DataFrame) -> pd.DataFrame:
+    out = df[[ENTITY_KEY, TIMESTAMP_COL, *ROLLING_FEATURES]].copy()
+    out[TIMESTAMP_COL] = out[TIMESTAMP_COL].dt.tz_localize(None)
+    return out.reset_index(drop=True)
+
+
+def test_rolling_features_match_pandas_reference(tmp_path: Path) -> None:
     raw = make_raw_frame()
-    got = spark_features(spark, raw)
+    got = naive(features(tmp_path, raw))
     expected = pandas_reference(raw)
     expected[TIMESTAMP_COL] = expected[TIMESTAMP_COL].dt.tz_localize(None)
     assert len(got) == len(raw)
@@ -114,7 +120,7 @@ def test_rolling_features_match_pandas_reference(spark) -> None:
         np.testing.assert_allclose(got[col].astype(float), expected[col].astype(float))
 
 
-def test_rolling_features_are_leak_free(spark) -> None:
+def test_rolling_features_are_leak_free(tmp_path: Path) -> None:
     """Changing FUTURE rows must not change features computed for earlier timestamps."""
     raw = make_raw_frame()
     cutoff = pd.Timestamp("2026-01-20", tz="UTC")
@@ -124,23 +130,26 @@ def test_rolling_features_are_leak_free(spark) -> None:
     tampered.loc[future, "billable_ratio"] = 0.0
     tampered.loc[future, "is_weekend_work"] = 1
 
-    base = spark_features(spark, raw)
-    changed = spark_features(spark, tampered)
+    base = naive(features(tmp_path, raw))
+    changed = naive(features(tmp_path, tampered))
     past = base[TIMESTAMP_COL] <= cutoff.tz_localize(None)
     pd.testing.assert_frame_equal(base[past], changed[past])
     assert not base[~past].equals(changed[~past])  # sanity: future rows did change
 
 
-def test_feature_table_schema(spark) -> None:
-    sdf = select_feature_table(compute_rolling_features(spark.createDataFrame(make_raw_frame())))
-    assert sdf.columns == [ENTITY_KEY, TIMESTAMP_COL, "created_timestamp", *FEATURE_COLUMNS]
-    dtypes = dict(sdf.dtypes)
-    assert dtypes["overtime_days_7d"] == "bigint"
-    assert dtypes["weekend_work_days_30d"] == "bigint"
-    assert dtypes["avg_daily_hours_7d"] == "double"
+def test_feature_table_schema(tmp_path: Path) -> None:
+    raw = make_raw_frame()
+    out = features(tmp_path, raw)
+    assert len(out) == len(raw)
+    assert set(FEATURE_TABLE_COLUMNS) <= set(out.columns)
+    assert {"billable_ratio", "is_weekend_work"} <= set(out.columns)  # raw columns kept
+    assert out["overtime_days_7d"].dtype == "int64"
+    assert out["weekend_work_days_30d"].dtype == "int64"
+    assert out["avg_daily_hours_7d"].dtype == "float64"
+    assert str(out[TIMESTAMP_COL].dt.tz) == "UTC"
 
 
-def test_build_features_local_feast_round_trip(spark, tmp_path: Path, monkeypatch) -> None:
+def test_build_features_local_feast_round_trip(tmp_path: Path, monkeypatch) -> None:
     """Run Milestone 1 end-to-end against a local Feast repo (file registry + SQLite)."""
     raw_path = tmp_path / "raw.parquet"
     make_raw_frame().to_parquet(raw_path, index=False)
