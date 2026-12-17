@@ -7,3 +7,4 @@ Domain terms for the CorpTech churn MLOps pipeline. Code and docs use these word
   3 categorical, 10 numeric profile and survey columns, and 5 rolling features.
 - **Feature pipeline**: the module that turns raw daily snapshots into rows with Model features
   (`build_features`). Training and inference both use it in the same way.
+
