@@ -107,12 +107,14 @@ metric rewards. ROC-AUC alone would have picked the wrong model.
 
 - **Promotion Gate Logic:** The best candidate of the current run is chosen by
   `business_profit_eur`. `promote_champion()` then reads the alias
-  `corptech_employee_churn@champion` with `MlflowClient().get_registered_model(...)`.
+  `corptech_employee_churn@champion` with `MlflowClient().get_model_version_by_alias(...)`
+  and the metrics logged on that version's run (`client.get_run(mv.run_id).data.metrics`).
   - If the registered model or the alias does not exist (first run, `RESOURCE_DOES_NOT_EXIST`),
     the candidate is promoted directly.
-  - If a champion exists, the champion model is loaded and re-scored on the **same** validation
-    set. The candidate is promoted only if its profit is strictly higher; otherwise the alias
-    stays where it is.
+  - If a champion exists, the candidate is promoted only when its logged `business_profit_eur`
+    is higher. When the two profits match (within 0.5 EUR), the higher logged `roc_auc` breaks
+    the tie. Otherwise the alias stays where it is. A champion run missing either metric fails
+    the training script and does not move the alias.
   - Before promotion the candidate is reloaded from MLflow and re-scored, to prove the logged
     artifact reproduces the metric. Then `mlflow.register_model(...)`, version tags
     (`model_family`, `business_profit_eur`) and
