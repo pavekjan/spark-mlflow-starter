@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib
@@ -34,6 +35,8 @@ from src.common.config import Settings
 
 RETENTION_SAVINGS_EUR = 13_000.0
 INTERVENTION_COST_EUR = 2_000.0
+# Logged profits are whole euros; treat a gap of at most this as a tie.
+PROFIT_TIE_EUR = 0.5
 
 FEATURE_VIEW = "employee_churn_features"
 TARGET = "churned_within_30d"
@@ -183,6 +186,32 @@ def business_profit(y_true, y_pred) -> float:
     _, fp, _, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
 
     return float(tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR)
+
+
+def challenger_beats_champion(
+    candidate_profit: float,
+    candidate_auc: float,
+    champion_profit: float,
+    champion_auc: float,
+) -> bool:
+    """Return whether the candidate should replace @champion.
+
+    Higher business_profit_eur wins. Profits within 0.5 EUR count as a tie,
+    and then the higher roc_auc wins. Equal profit and equal ROC-AUC keep
+    the current champion.
+    """
+
+    profits_tie = math.isclose(
+        candidate_profit,
+        champion_profit,
+        rel_tol=0.0,
+        abs_tol=PROFIT_TIE_EUR,
+    )
+
+    if not profits_tie:
+        return candidate_profit > champion_profit
+
+    return candidate_auc > champion_auc
 
 
 def tune_profit_threshold(pipeline, X_train, y_train):
@@ -383,26 +412,12 @@ def promote_champion(
     X_val,
     y_val,
 ):
-    """Promote candidate only if it beats current champion."""
+    """Promote candidate only if its logged metrics beat the current champion."""
 
     client = MlflowClient()
 
-    current_version = None
-
-    # Check whether the registered model exists.
-    try:
-        registered_model = client.get_registered_model(model_name)
-
-    except MlflowException as exc:
-        if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
-            raise
-
-        registered_model = None
-
-    if registered_model is not None:
-        current_version = registered_model.aliases.get(champion_alias)
-
     candidate_profit = candidate["metrics"]["business_profit_eur"]
+    candidate_auc = candidate["metrics"]["roc_auc"]
 
     print("\n" + "=" * 50)
     print("CHAMPION GATE")
@@ -410,26 +425,44 @@ def promote_champion(
 
     print("Candidate:", candidate["name"])
     print(f"Candidate profit: {candidate_profit:,.0f} EUR")
+    print(f"Candidate ROC AUC: {candidate_auc:.4f}")
 
-    if current_version is not None:
-        champion_uri = f"models:/{model_name}/{current_version}"
-
-        champion_model = mlflow.sklearn.load_model(champion_uri)
-
-        # Evaluate both models on the same validation data.
-        champion_metrics = evaluate_model(
-            champion_model,
-            X_val,
-            y_val,
+    try:
+        champion_version = client.get_model_version_by_alias(
+            model_name,
+            champion_alias,
         )
 
-        champion_profit = champion_metrics["business_profit_eur"]
+    except MlflowException as exc:
+        if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+            raise
 
-        print("Current champion version:", current_version)
+        champion_version = None
 
+    if champion_version is not None:
+        prev_run = client.get_run(champion_version.run_id)
+        logged = prev_run.data.metrics
+        missing = [name for name in ("business_profit_eur", "roc_auc") if name not in logged]
+
+        if missing:
+            raise ValueError(
+                f"Champion version {champion_version.version} is missing logged "
+                f"metrics: {', '.join(missing)}. Alias was not changed."
+            )
+
+        champion_profit = float(logged["business_profit_eur"])
+        champion_auc = float(logged["roc_auc"])
+
+        print("Current champion version:", champion_version.version)
         print(f"Champion profit: {champion_profit:,.0f} EUR")
+        print(f"Champion ROC AUC: {champion_auc:.4f}")
 
-        if candidate_profit <= champion_profit:
+        if not challenger_beats_champion(
+            candidate_profit,
+            candidate_auc,
+            champion_profit,
+            champion_auc,
+        ):
             print("Candidate did not outperform champion.")
             print("Keeping existing champion.")
             return
