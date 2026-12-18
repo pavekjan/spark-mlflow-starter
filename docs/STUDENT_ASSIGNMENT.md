@@ -80,6 +80,8 @@ Observed schema & ranges on the real **200-day R2 dataset** (`T0`: `211,051` row
 ## 3. Milestones
 
 > Check your outputs after every milestone using the reference benchmarks in [**`docs/SANITY_CHECKS.md`**](./SANITY_CHECKS.md).
+>
+> Run milestone commands with `make` or `.\scripts\run.ps1` so they execute inside `spark-jupyter`, where `mlflow`, `minio`, and `redis` resolve. Browser URLs stay on `localhost`.
 
 ### Milestone 1: Feature Engineering & Feature Store (`feature_repo/features.py`, `src/01_build_features.py`)
 
@@ -90,7 +92,7 @@ Observed schema & ranges on the real **200-day R2 dataset** (`T0`: `211,051` row
    - `avg_billable_ratio_30d`
    - `created_timestamp`
 2. Write the engineered offline Parquet table to MinIO (`s3://feast-offline/features/employee_churn_features.parquet`).
-3. Define the `emp_id` `Entity`, `FileSource` (`s3_endpoint_override=S3_ENDPOINT_URL`), and `FeatureView` in `feature_repo/features.py`, then run `feast -c feature_repo apply` and materialize into Redis (`store.materialize(...)`).
+3. Define the `employee` `Entity` with join key `emp_id` (`feast entities list` prints `employee`), `FileSource` (`s3_endpoint_override=S3_ENDPOINT_URL`), and `FeatureView` in `feature_repo/features.py`, then run `feast -c feature_repo apply` and materialize into Redis (`store.materialize(...)`).
 4. **Verification:** Demonstrate that `store.get_historical_features(...)` retrieves point-in-time-correct rows without future leakage, and `store.get_online_features(...)` returns low-latency values from Redis.
 
 ### Milestone 2: Experiment Tracking & Model Registry (`notebooks/sandbox.ipynb`, `src/02_train_model.py`)
@@ -104,7 +106,7 @@ Observed schema & ranges on the real **200-day R2 dataset** (`T0`: `211,051` row
      *(Assumes retaining an at-risk employee avoids €15,000 replacement cost minus a €2,000 retention intervention applied to every flagged employee.)*
    - Feature importance plot artifact (`.png`)
    - Input/output schema via `mlflow.models.infer_signature(...)`
-4. **Automated Champion Gate:** Compare the new run against the existing `models:/corptech_employee_churn@champion` (if present). Register and assign/move the `@champion` alias via `MlflowClient().set_registered_model_alias(...)` **only if the challenger outperforms the current champion**.
+4. **Automated Champion Gate:** Compare the new run against `models:/corptech_employee_churn@champion`. Higher `business_profit_eur` wins. A gap of at most `0.5` EUR is a tie, and then the higher `roc_auc` wins. Equal profit and equal ROC-AUC keep the current champion. If the alias is missing (`RESOURCE_DOES_NOT_EXIST`), register this run and assign `@champion`. Otherwise move the alias with `MlflowClient().set_registered_model_alias(...)` only when the challenger wins.
 
 ### Milestone 3: Decoupled Batch Inference (`src/03_batch_inference.py`)
 
@@ -124,10 +126,29 @@ In production, 30-day churn ground truth is not available immediately—so you m
    from evidently.metrics import MissingValueCount, ValueDrift
    from evidently.presets import DataDriftPreset
 
+   RAW_COLUMNS = [
+       "department",
+       "seniority_level",
+       "work_mode",
+       "hourly_rate_eur",
+       "compa_ratio",
+       "tenure_years",
+       "months_since_promotion",
+       "distance_km",
+       "daily_hours",
+       "is_weekend_work",
+       "billable_ratio",
+       "enps_score",
+       "work_life_balance",
+       "compensation_fairness",
+       "manager_support",
+       "career_growth",
+   ]  # 16 raw fields; rolling features are excluded
+
    report = Report(
        [
-           DataDriftPreset(method="psi"),
-           ValueDrift(column="prediction_proba", method="psi"),
+           DataDriftPreset(columns=RAW_COLUMNS, method="psi", threshold=0.1, drift_share=0.3),
+           ValueDrift(column="prediction_proba", method="psi", threshold=0.2),
            MissingValueCount(column="enps_score"),
        ],
        include_tests=True,
@@ -140,7 +161,7 @@ In production, 30-day churn ground truth is not available immediately—so you m
 
 | Metric Name | Labels | Meaning |
 | :--- | :--- | :--- |
-| `mlops_dataset_drift_detected` | `batch` | `1.0` when dataset drift or prediction drift exceeds threshold, else `0.0` |
+| `mlops_dataset_drift_detected` | `batch` | `1.0` when the drifted-column share is ≥ `0.3`, or `prediction_proba` PSI is ≥ `0.2`, or `daily_hours` PSI is ≥ `1.0`; otherwise `0.0` |
 | `mlops_dataset_drift_share` | `batch` | Share of monitored columns with detected drift (`0.0`–`1.0`) |
 | `mlops_prediction_drift_score` | `batch` | PSI score on `prediction_proba` |
 | `mlops_data_drift_psi` | `batch`, `feature` | Per-feature PSI score |
@@ -148,7 +169,7 @@ In production, 30-day churn ground truth is not available immediately—so you m
 | `mlops_mean_predicted_churn_prob` | `batch` | Mean predicted churn probability for the batch |
 
 3. Insert a run summary row into Postgres `mlops_monitoring.drift_runs`:
-   `batch_name`, `model_name`, `model_version`, `dataset_drift_detected`, `drifted_features_share`, `max_feature_psi`, `prediction_drift_score`, `enps_missing_ratio`, `daily_hours_mean`, `mean_predicted_prob`, `report_path`.
+   `evaluated_at`, `batch_name`, `model_name`, `model_version`, `dataset_drift_detected`, `drifted_features_share`, `max_feature_psi`, `prediction_drift_score`, `enps_missing_ratio`, `daily_hours_mean`, `mean_predicted_prob`, `report_path`.
 4. **Diagnosis & Deliverable:** Inspect Grafana (`http://localhost:3000`, dashboard **CorpTech Churn MLOps — Drift & Data Quality Monitor**). Save screenshots proving:
    - `T1_normal` shows **STABLE** status with low PSI and zero alert firing.
    - `T2_drift` triggers visual **DRIFT ALERT** and **Upstream eNPS Missing Values Spike** alerts, and explain the root causes you diagnosed in `docs/architecture.md`.

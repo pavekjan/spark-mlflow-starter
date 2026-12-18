@@ -20,7 +20,7 @@ groups:
                 type: prometheus
                 uid: prometheus
               editorMode: code
-              expr: max(mlops_dataset_drift_detected)
+              expr: max by (batch) (mlops_dataset_drift_detected)
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -88,7 +88,7 @@ groups:
                 type: prometheus
                 uid: prometheus
               editorMode: code
-              expr: max(mlops_missing_value_ratio{feature="enps_score"})
+              expr: max by (batch) (mlops_missing_value_ratio{feature="enps_score"})
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
