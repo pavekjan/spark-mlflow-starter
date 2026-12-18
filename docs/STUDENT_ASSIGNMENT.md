@@ -127,18 +127,27 @@ In production, 30-day churn ground truth is not available immediately—so you m
    from evidently.presets import DataDriftPreset
 
    RAW_COLUMNS = [
-       "department", "seniority_level", "work_mode", "hourly_rate_eur",
-       "compa_ratio", "tenure_years", "months_since_promotion", "distance_km",
-       "daily_hours", "is_weekend_work", "billable_ratio", "enps_score",
-       "work_life_balance", "compensation_fairness", "manager_support",
+       "department",
+       "seniority_level",
+       "work_mode",
+       "hourly_rate_eur",
+       "compa_ratio",
+       "tenure_years",
+       "months_since_promotion",
+       "distance_km",
+       "daily_hours",
+       "is_weekend_work",
+       "billable_ratio",
+       "enps_score",
+       "work_life_balance",
+       "compensation_fairness",
+       "manager_support",
        "career_growth",
    ]  # 16 raw fields; rolling features are excluded
 
    report = Report(
        [
-           DataDriftPreset(
-               columns=RAW_COLUMNS, method="psi", threshold=0.1, drift_share=0.3
-           ),
+           DataDriftPreset(columns=RAW_COLUMNS, method="psi", threshold=0.1, drift_share=0.3),
            ValueDrift(column="prediction_proba", method="psi", threshold=0.2),
            MissingValueCount(column="enps_score"),
        ],
