@@ -19,11 +19,11 @@ Use these self-verification checkpoints after setting up the stack and after com
    - Grafana (`http://localhost:3000/api/health`) → `database: ok`
 3. Verify starter tests, lint, and Feast configuration inside `spark-jupyter`:
    ```bash
-   make test                    # PowerShell: .\scripts\run.ps1 -Task test (26 passed initially)
+   make test                    # PowerShell: .\scripts\run.ps1 -Task test (35 passed)
    make lint                    # PowerShell: .\scripts\run.ps1 -Task lint
    docker compose exec -T spark-jupyter feast -c feature_repo plan
    ```
-   > **Note:** `POSTGRES_PORT=5433` only affects the host port mapping in `.env`; inside `spark-jupyter`, `MONITORING_POSTGRES_DSN` always connects to `postgres:5432`.
+   > **Note:** The published Postgres port is `POSTGRES_PORT` from `.env` (default `5432` in `.env.example`). Inside `spark-jupyter`, `MONITORING_POSTGRES_DSN` always connects to `postgres:5432`.
 
 ---
 
@@ -86,7 +86,7 @@ After completing `feature_repo/features.py` + `src/01_build_features.py` and run
 1. **MinIO (`http://localhost:9001` or `boto3`):**
    - `feast-offline` bucket contains both `features/employee_churn_features.parquet` (built with `rowsBetween(-6, 0)` and `rowsBetween(-29, 0)`) and `registry/registry.db`.
 2. **Feast Registry (`feast -c feature_repo`):**
-   - `feast -c feature_repo entities list` shows `emp_id`.
+   - `feast -c feature_repo entities list` shows `employee` (join key `emp_id`).
    - `feast -c feature_repo feature-views list` lists your `FeatureView`.
 3. **Point-in-time historical & Redis online check:**
    - Calling `store.get_historical_features(...)` on a small sample of `T0` rows preserves exact row count (`211,051` for full `T0`) with non-null rolling features.
@@ -128,8 +128,9 @@ After completing `src/04_drift_monitoring.py` and running `make monitor`:
 | :--- | :--- | :--- |
 | **`daily_hours` PSI** *(vs `T0`)* | **`~0.0043`** *(stable)* | **`~4.4115`** *(severe covariate shift)* |
 | **`enps_score` missing share** | **`0.00` (`0.0%`)** | **`0.15` (`15.0%`, `3,117` NULLs)** |
-| **Feature drift count / share** *(raw 16 cols)* | `2` / `0.125` *(natural calendar growth in `months_since_promotion` & `tenure_years`)* | `3+` / `>= 0.188` *(+ `daily_hours` & `prediction_proba`)* |
-| **Grafana Dashboard (`:3000`)** | Status **`STABLE`**; zero firing alerts | **`Dataset Drift Detected`** & **`Upstream eNPS Missing Values Spike`** (`> 5%`) **`FIRING`** |
+| **Feature drift count / share** *(raw 16 cols, PSI ≥ 0.1)* | `2` / `0.125` (`months_since_promotion`, `tenure_years`) | `3` / `0.1875` (those two plus `daily_hours`) |
+| **`prediction_proba` PSI** *(not in the 16-col share)* | `~0.0802` | `~0.3042` |
+| **Grafana Dashboard (`:3000`)** | Status **`STABLE`**; the `T1_normal` alert instances are not firing | **`Dataset Drift Detected`** & **`Upstream eNPS Missing Values Spike`** (`> 5%`) **`FIRING`** for `T2_drift` |
 | **HTML Reports (`./reports/`)** | `reports/drift_T1_normal.html` present | `reports/drift_T2_drift.html` present |
 
 Verify live metric sinks directly:
@@ -139,7 +140,7 @@ curl -fsS http://localhost:9091/metrics | grep mlops_
 
 # Postgres audit history table
 docker compose exec -T postgres psql -U mlops -d mlops_monitoring -c \
-  "SELECT batch_name, dataset_drift_detected, round(max_feature_psi::numeric, 3) AS max_psi, round(enps_missing_ratio::numeric, 3) AS enps_null, created_at FROM drift_runs ORDER BY id;"
+  "SELECT batch_name, dataset_drift_detected, round(max_feature_psi::numeric, 3) AS max_psi, round(enps_missing_ratio::numeric, 3) AS enps_null, evaluated_at FROM drift_runs ORDER BY id;"
 ```
 
 ---

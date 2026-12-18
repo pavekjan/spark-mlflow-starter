@@ -7,55 +7,37 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
-from pyspark.sql import functions as F
-from pyspark.sql.window import Window
 
 from src.common.config import Settings
+from src.common.feature_engineering import (
+    ENTITY_KEY,
+    TIMESTAMP_COL,
+    compute_rolling_features,
+    select_feature_table,
+)
 from src.common.spark_session import get_spark_session
+
+# Raw columns drift monitoring reads from the scored file. select_feature_table
+# keeps the Feast view and drops these.
+MONITORED_RAW_EXTRAS = ("hourly_rate_eur", "is_weekend_work", "billable_ratio")
 
 
 def build_features(input_path: Path) -> pd.DataFrame:
-    """Compute rolling features for a production batch."""
+    """Compute rolling features for one incoming batch.
+
+    Windows come from ``compute_rolling_features`` (the same function as training).
+    The window sees only rows in this file; earlier history is not prepended.
+    """
 
     spark = get_spark_session("Employee Churn Inference")
 
     try:
-        df = spark.read.parquet(str(input_path))
-
-        # Rolling windows per employee
-        window_7d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-6, 0)
-
-        window_30d = Window.partitionBy("emp_id").orderBy("event_timestamp").rowsBetween(-29, 0)
-
-        # Match training features
-        df = (
-            df.withColumn(
-                "avg_daily_hours_7d",
-                F.avg("daily_hours").over(window_7d),
-            )
-            .withColumn(
-                "avg_daily_hours_30d",
-                F.avg("daily_hours").over(window_30d),
-            )
-            .withColumn(
-                "overtime_days_7d",
-                F.sum(F.when(F.col("daily_hours") > 9.0, 1).otherwise(0)).over(window_7d),
-            )
-            .withColumn(
-                "weekend_work_days_30d",
-                F.sum("is_weekend_work").over(window_30d),
-            )
-            .withColumn(
-                "avg_billable_ratio_30d",
-                F.avg("billable_ratio").over(window_30d),
-            )
-            .withColumn(
-                "created_timestamp",
-                F.current_timestamp(),
-            )
-        )
-
-        return df.toPandas()
+        raw_df = spark.read.parquet(str(input_path))
+        with_rolling = compute_rolling_features(raw_df)
+        projected = select_feature_table(with_rolling)
+        extras = with_rolling.select(ENTITY_KEY, TIMESTAMP_COL, *MONITORED_RAW_EXTRAS)
+        features_sdf = projected.join(extras, on=[ENTITY_KEY, TIMESTAMP_COL], how="left")
+        return features_sdf.toPandas()
 
     finally:
         spark.stop()

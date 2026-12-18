@@ -1,4 +1,4 @@
-"""Tests verifying infrastructure provisioning, Feast config, and clean student TODO skeletons."""
+"""Tests verifying infrastructure provisioning, Feast config, and monitor entrypoints."""
 
 from __future__ import annotations
 
@@ -54,6 +54,14 @@ def test_grafana_provisioning_and_dashboard() -> None:
     rules = alerts_cfg["groups"][0]["rules"]
     rule_uids = {rule["uid"] for rule in rules}
     assert {"mlops_dataset_drift_alert", "mlops_enps_missing_bug_alert"}.issubset(rule_uids)
+    exprs = [
+        item["model"]["expr"]
+        for rule in rules
+        for item in rule["data"]
+        if item.get("model", {}).get("expr")
+    ]
+    assert "max by (batch) (mlops_dataset_drift_detected)" in exprs
+    assert 'max by (batch) (mlops_missing_value_ratio{feature="enps_score"})' in exprs
 
     dashboard = json.loads(
         (REPO_ROOT / "infra/grafana/dashboards/mlops_drift_dashboard.json").read_text("utf-8")
@@ -182,3 +190,16 @@ def test_r2_download_configuration_and_scripts() -> None:
     makefile_text = (REPO_ROOT / "Makefile").read_text("utf-8")
     assert "download-data:" in makefile_text
     assert "seed-data-synthetic:" in makefile_text
+
+
+def test_monitor_compares_scored_t0_reference() -> None:
+    needle = "--reference data/predictions_T0_reference.parquet"
+    scored = "data/predictions_T0_reference.parquet"
+    makefile_text = (REPO_ROOT / "Makefile").read_text("utf-8")
+    ps1_text = (REPO_ROOT / "scripts" / "run.ps1").read_text("utf-8")
+    assert needle in makefile_text
+    assert needle in ps1_text
+    assert scored in makefile_text
+    assert scored in ps1_text
+    assert "--reference data/raw_T0_train.parquet" not in makefile_text
+    assert "--reference data/raw_T0_train.parquet" not in ps1_text
