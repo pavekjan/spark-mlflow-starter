@@ -9,38 +9,7 @@ import numpy as np
 import pandas as pd
 
 from src.common.config import Settings
-from src.common.feature_engineering import (
-    ENTITY_KEY,
-    TIMESTAMP_COL,
-    compute_rolling_features,
-    select_feature_table,
-)
-from src.common.spark_session import get_spark_session
-
-# Raw columns drift monitoring reads from the scored file. select_feature_table
-# keeps the Feast view and drops these.
-MONITORED_RAW_EXTRAS = ("hourly_rate_eur", "is_weekend_work", "billable_ratio")
-
-
-def build_features(input_path: Path) -> pd.DataFrame:
-    """Compute rolling features for one incoming batch.
-
-    Windows come from ``compute_rolling_features`` (the same function as training).
-    The window sees only rows in this file; earlier history is not prepended.
-    """
-
-    spark = get_spark_session("Employee Churn Inference")
-
-    try:
-        raw_df = spark.read.parquet(str(input_path))
-        with_rolling = compute_rolling_features(raw_df)
-        projected = select_feature_table(with_rolling)
-        extras = with_rolling.select(ENTITY_KEY, TIMESTAMP_COL, *MONITORED_RAW_EXTRAS)
-        features_sdf = projected.join(extras, on=[ENTITY_KEY, TIMESTAMP_COL], how="left")
-        return features_sdf.toPandas()
-
-    finally:
-        spark.stop()
+from src.common.feature_engineering import build_features
 
 
 def run(
@@ -66,11 +35,6 @@ def run(
     print("\nBuilding features...", flush=True)
 
     df = build_features(input_path)
-
-    df["event_timestamp"] = pd.to_datetime(
-        df["event_timestamp"],
-        utc=True,
-    )
 
     print("Input rows:", len(df))
 
