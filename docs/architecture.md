@@ -301,3 +301,22 @@ pipeline run on 2026-12-28. Both metric sinks after that run:
   only for `T2` (smallest bin `0.000096`). With `0.0001` in both batches the prediction PSI is
   `0.08` for `T1` and `0.09` for `T2`, below the `0.2` limit. The alert is still correct without
   it: `daily_hours` PSI (`4.41 ≥ 1.0`) fires the same flag alone.
+
+---
+
+## 5. Deviations from the Assignment Specification
+
+The instructor files `docs/STUDENT_ASSIGNMENT.md` and `docs/SANITY_CHECKS.md` are kept unchanged.
+Where our implementation intentionally differs from them, the difference and the reason are listed here.
+
+| Area | Specification | Our implementation | Reason |
+| :--- | :--- | :--- | :--- |
+| Feast entity name | `emp_id` entity | Entity `employee` with `join_keys=["emp_id"]` (`feast entities list` prints `employee`) | The entity names the business object; the join key is still `emp_id`, so joins and lookups are unchanged. |
+| Feast offline engine | file offline store (Dask) | `offline_store.type: duckdb` with the same `FileSource` on MinIO (`src/common/feature_store.py`) | Dask joined every day of an employee before filtering by time (~37M intermediate rows); DuckDB joins by time directly. Same point-in-time result, training 83.6 s → 23.7 s. |
+| Candidates & threshold | ≥ 2 model families | 2 families × 2 thresholds (`0.5` and profit-tuned on chronological folds of the training period), §3–3.1 | Business profit depends on the threshold; the tuned threshold never sees the validation window. |
+| Champion gate | promote only if the challenger outperforms | Compares the **logged** `business_profit_eur`; within `0.5` EUR it is a tie and the higher `roc_auc` decides | Deterministic, auditable rule; the candidate is re-scored before registration. |
+| Monitoring reference | `data/raw_T0_train.parquet` | `data/predictions_T0_reference.parquet` — `T0` scored by the current champion (`make monitor` runs `03_batch_inference.py` on `T0` first) | The raw `T0` has no `prediction_proba`, so prediction-drift PSI could not be computed against it. |
+| Dataset drift rule | drifted share `>= 0.3` OR prediction PSI `>= 0.2` | Same two rules **plus** `daily_hours` PSI `>= 1.0` (`CRITICAL_HOURS_PSI` in `src/common/drift.py`) | `daily_hours` drives three model features. On our data `T2_drift` already fires through the prediction-PSI rule, so the verdict is the same either way. |
+| Grafana alert queries | `max(mlops_dataset_drift_detected)`, `max(mlops_missing_value_ratio{feature="enps_score"})` | `max by (batch) (...)` in `infra/grafana/provisioning/alerting/drift_alerts.yml` | One alert instance per batch: `T1_normal` stays Normal while `T2_drift` is Firing, even after both batches were pushed. |
+| Postgres check query | `SANITY_CHECKS.md` selects `created_at` | The `drift_runs` column is `evaluated_at` (`infra/postgres/init-databases.sql`) | The documented query fails as written; we use `evaluated_at`, as the handover template does. |
+
