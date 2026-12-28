@@ -19,6 +19,7 @@ htmlcov/
 
 # Local secrets & environment configuration
 .env
+/env
 .envrc
 docker/certs/*.crt
 docker/certs/*.pem
@@ -39,3 +40,6 @@ logs/
 
 # Temporary handoff notes
 HANDOFF_PROMPT.md
+
+# macOS
+.DS_Store
