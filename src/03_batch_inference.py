@@ -1,3 +1,9 @@
+"""Milestone 3: score one production batch with the model behind ``@champion``.
+
+Knows only the Registry URI. The model signature says which features to pass, and the decision
+threshold is part of the registered model. Nothing is imported from the training script.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -5,7 +11,6 @@ from pathlib import Path
 
 import mlflow
 import mlflow.sklearn
-import numpy as np
 import pandas as pd
 
 from src.common.config import Settings
@@ -90,15 +95,15 @@ def run(
     # 6. Add batch metadata
     df["batch_name"] = batch_name
     df["model_uri"] = model_uri
+    # The alias can move later; the run id says which model really scored these rows.
+    df["model_run_id"] = model_info.run_id
 
     # 7. Validate predictions
-    assert len(predictions) == len(df)
+    if not df["prediction"].isin([0, 1]).all():
+        raise ValueError("Predictions must be 0 or 1.")
 
-    assert df["prediction"].isin([0, 1]).all()
-
-    assert np.isfinite(df["prediction_proba"]).all()
-
-    assert df["prediction_proba"].between(0.0, 1.0).all()
+    if not df["prediction_proba"].between(0.0, 1.0).all():  # also False for NaN
+        raise ValueError("Prediction probabilities must be in [0, 1].")
 
     # 8. Display batch summary
     print("\nBATCH SUMMARY")

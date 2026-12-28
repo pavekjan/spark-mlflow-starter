@@ -1,3 +1,12 @@
+"""Milestone 2: leak-free training via Feast, MLflow tracking and the @champion gate.
+
+1. Join the labelled T0 spine with point-in-time-correct features from Feast.
+2. Split strictly by time at ``--cutoff-date`` (train < cutoff <= validation).
+3. Fit Logistic Regression and LightGBM. Log each with two decision thresholds: the default
+   0.5 and one tuned for Business Profit by chronological CV inside the training period.
+4. Move ``@champion`` only if the best logged candidate beats the current champion.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -52,6 +61,7 @@ CATEGORICAL_FEATURES = [
 # training period only (validation stays untouched for the champion gate).
 THRESHOLD_CANDIDATES = 200
 THRESHOLD_CV_SPLITS = 3
+DEFAULT_THRESHOLD = 0.5
 
 TRUSTED_TYPES = [
     "numpy.dtype",
@@ -215,12 +225,11 @@ def challenger_beats_champion(
 
 
 def tune_profit_threshold(pipeline, X_train, y_train):
-    """Fit the pipeline and pick the decision threshold that maximizes Business Profit.
+    """Fit the pipeline and find the decision threshold that maximizes Business Profit.
 
     The threshold is chosen with chronological CV inside the training period
-    (X_train must be sorted by event_timestamp). The returned model is the pipeline
-    refit on all training rows, wrapped with the fixed threshold, so the threshold
-    travels with the registered model and inference only calls predict().
+    (X_train must be sorted by event_timestamp). Returns the pipeline refit on all
+    training rows and the mean CV profit for the default and the tuned threshold.
     """
 
     tuner = TunedThresholdClassifierCV(
@@ -229,15 +238,29 @@ def tune_profit_threshold(pipeline, X_train, y_train):
         thresholds=THRESHOLD_CANDIDATES,
         cv=TimeSeriesSplit(n_splits=THRESHOLD_CV_SPLITS),
         refit=True,
+        store_cv_results=True,
     ).fit(X_train, y_train)
 
-    model = FixedThresholdClassifier(
-        FrozenEstimator(tuner.estimator_),
-        threshold=float(tuner.best_threshold_),
+    curve = tuner.cv_results_
+    default_profit = np.interp(DEFAULT_THRESHOLD, curve["thresholds"], curve["scores"])
+
+    return tuner.estimator_, {
+        "default": (DEFAULT_THRESHOLD, float(default_profit)),
+        "profit_tuned": (float(tuner.best_threshold_), float(tuner.best_score_)),
+    }
+
+
+def with_threshold(fitted_pipeline, threshold, X_train, y_train):
+    """Wrap a fitted pipeline with a fixed decision threshold (no refit).
+
+    The threshold travels with the registered model, so inference only calls predict().
+    """
+
+    return FixedThresholdClassifier(
+        FrozenEstimator(fitted_pipeline),
+        threshold=threshold,
         response_method="predict_proba",
     ).fit(X_train, y_train)
-
-    return model, float(tuner.best_threshold_), float(tuner.best_score_)
 
 
 def evaluate_model(model, X_val, y_val):
@@ -306,50 +329,65 @@ def log_feature_importance(model, model_name):
     plt.close(fig)
 
 
-def train_candidate(
+def train_family(model_name, classifier, feature_names, X_train, y_train, X_val, y_val, cutoff):
+    """Fit one model family once and log one candidate per threshold strategy."""
+
+    print(f"\nTraining {model_name}...", flush=True)
+
+    pipeline = Pipeline(
+        [
+            ("preprocessor", create_preprocessor(feature_names)),
+            ("classifier", classifier),
+        ]
+    )
+    fitted, thresholds = tune_profit_threshold(pipeline, X_train, y_train)
+
+    return [
+        log_candidate(
+            model_name=model_name,
+            strategy=strategy,
+            model=with_threshold(fitted, threshold, X_train, y_train),
+            cv_profit=cv_profit,
+            feature_names=feature_names,
+            X_train=X_train,
+            X_val=X_val,
+            y_val=y_val,
+            cutoff_date=cutoff,
+        )
+        for strategy, (threshold, cv_profit) in thresholds.items()
+    ]
+
+
+def log_candidate(
     model_name,
-    classifier,
+    strategy,
+    model,
+    cv_profit,
     feature_names,
     X_train,
-    y_train,
     X_val,
     y_val,
     cutoff_date,
 ):
-    """Train and log a candidate model."""
+    """Evaluate one candidate on the validation window and log it as an MLflow run."""
 
-    pipeline = Pipeline(
-        [
-            (
-                "preprocessor",
-                create_preprocessor(feature_names),
-            ),
-            ("classifier", classifier),
-        ]
-    )
+    fitted = model.estimator.estimator  # FrozenEstimator wrapping the fitted pipeline
+    name = f"{model_name} ({strategy})"
 
-    with mlflow.start_run(run_name=model_name) as run:
-        print(f"\nTraining {model_name}...", flush=True)
-
-        model, threshold, cv_profit = tune_profit_threshold(
-            pipeline,
-            X_train,
-            y_train,
-        )
-
+    with mlflow.start_run(run_name=name) as run:
         metrics = evaluate_model(
             model,
             X_val,
             y_val,
         )
 
-        mlflow.log_params(classifier.get_params())
+        mlflow.log_params(fitted.named_steps["classifier"].get_params())
 
         mlflow.log_params(
             {
                 "model_family": model_name,
                 "cutoff_date": cutoff_date,
-                "threshold_tuning": "TunedThresholdClassifierCV(business_profit, TimeSeriesSplit)",
+                "threshold_strategy": strategy,
                 "threshold_cv_splits": THRESHOLD_CV_SPLITS,
                 "training_rows": len(X_train),
                 "validation_rows": len(X_val),
@@ -360,7 +398,7 @@ def train_candidate(
         mlflow.log_metrics(
             {
                 **metrics,
-                "decision_threshold": threshold,
+                "decision_threshold": model.threshold,
                 "cv_business_profit_eur": cv_profit,
             }
         )
@@ -370,10 +408,10 @@ def train_candidate(
             "features.json",
         )
 
-        # model.estimator = FrozenEstimator wrapping the fitted pipeline.
-        log_feature_importance(model.estimator.estimator, model_name)
+        log_feature_importance(fitted, model_name)
 
-        print(f"Decision threshold (profit-tuned): {threshold:.4f}")
+        print(f"\n{name}")
+        print(f"Decision threshold: {model.threshold:.4f}")
         print(f"CV Business Profit (train period): {cv_profit:,.0f} EUR")
         print(f"ROC AUC: {metrics['roc_auc']:.4f}")
         print(f"F1: {metrics['f1']:.4f}")
@@ -398,11 +436,28 @@ def train_candidate(
         print("Model saved:", model_info.model_uri)
 
         return {
-            "name": model_name,
+            "name": name,
+            "family": model_name,
+            "threshold": model.threshold,
             "run_id": run.info.run_id,
             "model_uri": model_info.model_uri,
             "metrics": metrics,
         }
+
+
+def select_best(results):
+    """Best candidate of this run, by the same rule as the champion gate."""
+
+    best = results[0]
+    for result in results[1:]:
+        if challenger_beats_champion(
+            result["metrics"]["business_profit_eur"],
+            result["metrics"]["roc_auc"],
+            best["metrics"]["business_profit_eur"],
+            best["metrics"]["roc_auc"],
+        ):
+            best = result
+    return best
 
 
 def promote_champion(
@@ -412,7 +467,10 @@ def promote_champion(
     X_val,
     y_val,
 ):
-    """Promote candidate only if its logged metrics beat the current champion."""
+    """Promote candidate only if its logged metrics beat the current champion.
+
+    Returns the new model version, or None when the current champion stays.
+    """
 
     client = MlflowClient()
 
@@ -465,7 +523,12 @@ def promote_champion(
         ):
             print("Candidate did not outperform champion.")
             print("Keeping existing champion.")
-            return
+            client.set_tag(
+                candidate["run_id"],
+                "champion_gate",
+                f"rejected: v{champion_version.version} stays",
+            )
+            return None
 
     else:
         print("No existing champion found.")
@@ -479,10 +542,8 @@ def promote_champion(
         y_val,
     )
 
-    assert np.isclose(
-        loaded_metrics["business_profit_eur"],
-        candidate_profit,
-    )
+    if not np.isclose(loaded_metrics["business_profit_eur"], candidate_profit):
+        raise RuntimeError("Reloaded model does not reproduce the logged profit.")
 
     # Register the winning model.
     version = mlflow.register_model(
@@ -494,7 +555,14 @@ def promote_champion(
         model_name,
         version.version,
         "model_family",
-        candidate["name"],
+        candidate["family"],
+    )
+
+    client.set_model_version_tag(
+        model_name,
+        version.version,
+        "decision_threshold",
+        f"{candidate['threshold']:.4f}",
     )
 
     client.set_model_version_tag(
@@ -510,11 +578,13 @@ def promote_champion(
         alias=champion_alias,
         version=version.version,
     )
+    client.set_tag(candidate["run_id"], "champion_gate", f"promoted: v{version.version}")
 
     print("New champion successfully promoted.")
     print("Registered model:", model_name)
     print("Model version:", version.version)
     print(f"Production URI: models:/{model_name}@{champion_alias}")
+    return version.version
 
 
 def run(
@@ -542,8 +612,9 @@ def run(
     # 2. Chronological train/validation split
     cutoff = pd.Timestamp(cutoff_date, tz="UTC")
 
-    # Sorted, so TimeSeriesSplit folds for threshold tuning are chronological.
-    df = df.sort_values("event_timestamp", kind="stable").reset_index(drop=True)
+    # Sorted, so TimeSeriesSplit folds for threshold tuning are chronological. emp_id breaks
+    # ties, so the result does not depend on the row order returned by Feast.
+    df = df.sort_values(["event_timestamp", "emp_id"]).reset_index(drop=True)
 
     train = df[df["event_timestamp"] < cutoff]
     val = df[df["event_timestamp"] >= cutoff]
@@ -573,6 +644,8 @@ def run(
             importance_type="gain",
             random_state=42,
             n_jobs=2,
+            deterministic=True,
+            force_row_wise=True,
             verbosity=-1,
         ),
     }
@@ -581,29 +654,25 @@ def run(
     results = []
 
     for candidate_name, classifier in candidates.items():
-        result = train_candidate(
-            model_name=candidate_name,
-            classifier=classifier,
-            feature_names=feature_names,
-            X_train=X_train,
-            y_train=y_train,
-            X_val=X_val,
-            y_val=y_val,
-            cutoff_date=cutoff_date,
+        results += train_family(
+            candidate_name,
+            classifier,
+            feature_names,
+            X_train,
+            y_train,
+            X_val,
+            y_val,
+            cutoff_date,
         )
 
-        results.append(result)
-
     # 5. Select best candidate by Business Profit
-    best_candidate = max(
-        results,
-        key=lambda result: result["metrics"]["business_profit_eur"],
-    )
+    best_candidate = select_best(results)
 
     comparison = pd.DataFrame(
         [
             {
                 "model": result["name"],
+                "threshold": result["threshold"],
                 **result["metrics"],
             }
             for result in results

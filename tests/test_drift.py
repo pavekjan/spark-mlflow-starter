@@ -3,6 +3,7 @@ end-to-end run through Evidently."""
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import fields, replace
 from pathlib import Path
@@ -12,6 +13,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from src.common import config
 from src.common.drift import (
     CRITICAL_HOURS_PSI,
     DATASET_DRIFT_THRESHOLD,
@@ -126,6 +128,25 @@ def test_drift_run_insert_statement() -> None:
     assert sql.count("%s") == len(fields(DriftRun)) == len(values)
     assert values[:4] == ("T1_normal", "m", "1", False)
     assert run.max_feature_psi == 0.01
+
+
+def test_published_metrics_match_the_grafana_contract(monkeypatch) -> None:
+    monitor = importlib.import_module("src.04_drift_monitoring")
+    pushed = {}
+    monkeypatch.setattr(monitor, "push_to_gateway", lambda url, **kw: pushed.update(kw))
+    t2 = with_enps_missing(0.15)
+    monitor.publish_prometheus(t2, judge_drift(t2), "T2_drift", config.Settings.from_env())
+
+    assert pushed["job"] == "corptech_churn_drift"
+    assert pushed["grouping_key"] == {"batch": "T2_drift"}
+    value = pushed["registry"].get_sample_value
+    assert value(config.METRIC_DATASET_DRIFT_DETECTED) == 0.0
+    assert value(config.METRIC_DATASET_DRIFT_SHARE) == 0.125
+    assert value(config.METRIC_PREDICTION_DRIFT_SCORE) == 0.08
+    assert value(config.METRIC_MEAN_PREDICTED_PROB) == 0.036
+    assert value(config.METRIC_MISSING_VALUE_RATIO, {"feature": "enps_score"}) == 0.15
+    for column in MONITORED_COLUMNS:
+        assert value(config.METRIC_DATA_DRIFT_PSI, {"feature": column}) == 0.01
 
 
 def test_evidently_measurement_flags_hours_shift_and_enps_nulls(tmp_path: Path) -> None:
