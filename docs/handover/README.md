@@ -13,19 +13,17 @@ Termín odevzdání: **30. 1. 2027 23:59** (šablona; e-mail uvádí 31. 1., pla
   feature importance, Pushgateway, Postgres `drift_runs`, Grafana T1 (STABLE, 1 řádek, alerty Normal)
   a T2 (DRIFT ALERT, 2 řádky, alerty Firing), Evidently T2, `make test` + `make lint`.
 
-## Co zbývá (každý vlastní commit + PR, kvůli slidu 12)
+## Co zbývá
 
-Hledej v prezentaci (Ctrl+F) `DOPLNIT` a `VLOŽTE`.
+Prezentaci upravujte v Teams (záložka Soubory, `handover.pptx`), otevře se v prohlížeči.
+Každý pak svou verzi nahraje sem na GitHub (postup níže), aby byl příspěvek pod jeho jménem.
 
-| Kdo | Slide | Úkol |
-|---|---|---|
-| **Kateryna Kuznietsova** | 3 | Výsledek kontroly duplicit (příkaz níže), očekáváno 0. |
-| | 12 | Návrh **3 technických ponaučení** (prodiskutovat s týmem). |
-| **Mark Chervets** | 7 | „Podíl pred = 1“ pro T1 a T2 (příkaz níže). |
-| | 11 | Přidat screenshot zelených **GitHub Actions** (záložka Checks v PR #11) vedle výstupu testů. |
-| **Andrii Pokrovskyi** | 1 | Po merge PR #11 tag na `main` (např. `v1.0-final`) a jeho SHA/tag do rámečku. |
-| | 12 | Počty commitů všech (`git shortlog`), screenshot `git shortlog` místo rámečku, na konci export do **PDF**. |
-| **všichni** | 12 | Doplnit **svůj** řádek: co jsi dělal(a), odkaz na svůj PR. |
+| Kdo | Úkol |
+|---|---|
+| **Filip** (první) | Spustit dva příkazy níže a výsledky napsat do týmového chatu. |
+| **Kateryna** | Slide 3: číslo duplicit od Filipa. Slide 12: tři ponaučení z projektu a svůj řádek v tabulce. |
+| **Mark** | Slide 7: podíl predikcí od Filipa (T1, T2). Slide 11: screenshot „All checks have passed“ z Pull Requestu #11. Slide 12: svůj řádek. |
+| **Andrii** (poslední) | Slide 12: screenshot stránky [Contributors](https://github.com/pavekjan/spark-mlflow-starter/graphs/contributors), počty commitů do tabulky a svůj řádek. Po sloučení do `main`: kód finální verze na slide 1 a export do PDF. |
 
 ### Příkazy pro chybějící hodnoty
 
@@ -42,15 +40,16 @@ docker compose exec -T spark-jupyter python -c "import pandas as pd; [print(b, r
 git shortlog -sn --no-merges main
 ```
 
-## Jak pracovat s .pptx v Gitu (důležité)
+## Jak nahrát prezentaci na GitHub (bez instalace, v prohlížeči)
 
-`.pptx` je binární soubor a **Git ho neumí sloučit**. Když ho upraví dva lidé zároveň, práce jednoho se ztratí. Proto **štafeta**:
+1. V Teams v prezentaci: **Soubor → Uložit jako → Stáhnout kopii**.
+2. Stažený soubor přejmenuj přesně na `handover_presentation.pptx`.
+3. Otevři [tuto složku](https://github.com/pavekjan/spark-mlflow-starter/tree/handover/presentation-draft/docs/handover), přihlášený svým účtem.
+4. Vpravo nahoře **Add file → Upload files**, přetáhni soubor.
+5. Dole napiš, co jsi udělal(a) (např. „Slide 7: podíl predikcí“), a klikni na **Commit changes**.
 
-1. **Kateryna** → 2. **Mark** → 3. **Andrii**. Každý napíše do skupiny, až je hotový.
-2. Před úpravou vždy: `git checkout develop && git pull`, pak `git checkout -b handover/<jmeno>`.
-3. Uprav, ulož, `git add docs/handover/handover_presentation.pptx`, commit, push, PR do `develop`, merge. Teprve pak předej dalšímu.
-
-Před commitem si nastav jméno: `git config --global user.name "Jméno Příjmení"` a `git config --global user.email "<tvůj GitHub e-mail>"`.
+Pravdou je vždy verze v Teams. Každé nahrání ji jen uloží do historie pod jménem toho, kdo ji nahrál,
+takže se nic nepřepíše, i když nahrajete v jiném pořadí.
 
 ## Kontrola před odevzdáním
 
