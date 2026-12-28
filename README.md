@@ -15,7 +15,7 @@ Completed team solution of the **End-to-End MLOps with Apache Spark, Feast, MLfl
 | :--- | :--- | :--- | :--- |
 | **Compute & Lab** | PySpark 3.5.5 + JupyterLab | Feature engineering, training, batch scoring | [`http://localhost:8888`](http://localhost:8888) *(Spark UI: `:4040`)* |
 | **Object Storage** | MinIO (S3-compatible) | Offline Feature Store (`feast-offline`) & MLflow artifacts (`mlflow`) | [`http://localhost:9001`](http://localhost:9001) *(`minioadmin` / `minioadmin`)* |
-| **Feature Store** | Feast (`file` + MinIO + Redis) | Point-in-time joins, feature registry, online cache | Redis `localhost:6379` |
+| **Feature Store** | Feast (DuckDB + MinIO + Redis) | Point-in-time joins, feature registry, online cache | Redis `localhost:6379` |
 | **Model Registry** | MLflow 3.18.1 + Postgres | Experiment tracking, signatures, `@champion` alias | [`http://localhost:5000`](http://localhost:5000) |
 | **Metrics Sink** | Prometheus + Pushgateway | Batch drift gauge ingestion & scraping | [`http://localhost:9090`](http://localhost:9090) *(Pushgateway: `:9091`)* |
 | **Observability UI** | Grafana 11.5.2 + Postgres | Pre-provisioned drift dashboard & visual alert rules | [`http://localhost:3000`](http://localhost:3000) *(`admin` / `admin`)* |

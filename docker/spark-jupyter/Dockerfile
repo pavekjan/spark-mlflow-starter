@@ -55,6 +55,9 @@ USER mlops
 
 RUN python -c "import pathlib, site; (pathlib.Path(site.getsitepackages()[0]) / 'corptech_workspace.pth').write_text('/opt/workspace\n')"
 
+# Feast reads MinIO through DuckDB; pre-bake its S3 extension so it works offline.
+RUN python -c "import duckdb; duckdb.connect().execute('INSTALL httpfs')"
+
 EXPOSE 8888 4040
 
 CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--ServerApp.token=", "--ServerApp.password=", "--ServerApp.root_dir=/opt/workspace"]

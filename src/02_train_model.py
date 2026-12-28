@@ -22,7 +22,6 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
-from feast import FeatureStore
 from lightgbm import LGBMClassifier
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
@@ -41,6 +40,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.common.config import Settings
+from src.common.feature_store import open_feature_store
 
 RETENTION_SAVINGS_EUR = 13_000.0
 INTERVENTION_COST_EUR = 2_000.0
@@ -49,7 +49,6 @@ PROFIT_TIE_EUR = 0.5
 
 FEATURE_VIEW = "employee_churn_features"
 TARGET = "churned_within_30d"
-BATCH_SIZE = 20
 
 CATEGORICAL_FEATURES = [
     "department",
@@ -78,7 +77,7 @@ def load_training_data(
 ):
     """Retrieve point-in-time-correct features from Feast."""
 
-    store = FeatureStore(repo_path=str(feast_repo))
+    store = open_feature_store(feast_repo)
 
     entity_df = pd.read_parquet(
         entity_input,
@@ -100,34 +99,12 @@ def load_training_data(
 
     feature_refs = [f"{FEATURE_VIEW}:{name}" for name in feature_names]
 
-    employee_ids = entity_df["emp_id"].unique()
-
-    total_batches = (len(employee_ids) + BATCH_SIZE - 1) // BATCH_SIZE
-
-    parts = []
-
     print("Loading historical features...", flush=True)
 
-    for i in range(0, len(employee_ids), BATCH_SIZE):
-        ids = employee_ids[i : i + BATCH_SIZE]
-
-        batch = entity_df[entity_df["emp_id"].isin(ids)].copy()
-
-        result = store.get_historical_features(
-            entity_df=batch,
-            features=feature_refs,
-        ).to_df()
-
-        assert len(result) == len(batch)
-
-        parts.append(result)
-
-        print(
-            f"Batch {i // BATCH_SIZE + 1}/{total_batches}: {len(result)} rows loaded",
-            flush=True,
-        )
-
-    df = pd.concat(parts, ignore_index=True)
+    df = store.get_historical_features(
+        entity_df=entity_df,
+        features=feature_refs,
+    ).to_df()
 
     assert len(df) == len(entity_df)
 
@@ -193,7 +170,10 @@ def create_preprocessor(feature_names):
 def business_profit(y_true, y_pred) -> float:
     """Business Profit (EUR) = TP * 13,000 - FP * 2,000."""
 
-    _, fp, _, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    # Plain counts: threshold tuning calls this hundreds of times, confusion_matrix is slow.
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    tp = np.count_nonzero((y_true == 1) & (y_pred == 1))
+    fp = np.count_nonzero((y_true == 0) & (y_pred == 1))
 
     return float(tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR)
 

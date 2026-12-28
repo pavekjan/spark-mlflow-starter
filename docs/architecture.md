@@ -68,6 +68,9 @@ history to `build_features` and keep only the new rows.
 - **FileSource:** `path=s3://feast-offline/features/employee_churn_features.parquet`,
   `timestamp_field="event_timestamp"`, `created_timestamp_column="created_timestamp"`,
   `s3_endpoint_override=http://minio:9000`.
+- **Offline engine:** DuckDB (`offline_store.type: duckdb`). It joins by time directly, while the
+  Dask engine (`type: file`) first joins all days of an employee. Open the store with
+  `open_feature_store` (`src/common/feature_store.py`), which connects DuckDB to MinIO.
 - **FeatureView:** `employee_churn_features`, `ttl=365 days`, `online=True`; 18 features
   (3 categorical profile attributes, 10 numeric profile/survey attributes, 5 rolling features).
 

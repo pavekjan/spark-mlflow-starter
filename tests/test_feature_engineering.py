@@ -165,7 +165,7 @@ def test_build_features_local_feast_round_trip(tmp_path: Path, monkeypatch) -> N
         "  type: sqlite\n"
         f"  path: {tmp_path / 'online.db'}\n"
         "offline_store:\n"
-        "  type: file\n"
+        "  type: duckdb\n"
         "entity_key_serialization_version: 3\n",
         encoding="utf-8",
     )
@@ -181,6 +181,15 @@ def test_build_features_local_feast_round_trip(tmp_path: Path, monkeypatch) -> N
             output_uri=offline_uri,
             feast_repo=repo,
             verify_sample_size=50,
+        )
+
+        # Training must read back the same values through Feast.
+        train = importlib.import_module("src.02_train_model")
+        loaded, names = train.load_training_data(raw_path, repo)
+        pd.testing.assert_frame_equal(
+            loaded.sort_values([ENTITY_KEY, TIMESTAMP_COL], ignore_index=True)[names],
+            features[names],
+            check_dtype=False,
         )
     finally:
         monkeypatch.delenv("FEAST_OFFLINE_FEATURES_URI")
