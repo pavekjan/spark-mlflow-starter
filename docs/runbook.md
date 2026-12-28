@@ -1,6 +1,7 @@
 # Operations Runbook
 
-> **Instructions:** Keep this runbook updated with verified commands, troubleshooting notes, and port/credential references for operating the local MLOps stack.
+How to start, run, check and repair the local churn MLOps stack. The design and the measured results
+are in [`architecture.md`](./architecture.md).
 
 ---
 
@@ -119,3 +120,56 @@ docker compose logs -f grafana mlflow
   states in Grafana: `http://localhost:3000/alerting/list?view=state`.
 - **Alert or dashboard changes** in `infra/grafana/provisioning/` are read at start-up only:
   `docker compose restart grafana`.
+- **`make train` is safe to repeat.** The same data and code give the same metrics, and the gate
+  then keeps the current `@champion`.
+- **`drift_runs` is append-only.** Every `make monitor` adds two rows. The Grafana alerts use the
+  latest value per batch in Pushgateway, not the history table.
+
+---
+
+## 6. Incident Response: Grafana Alerts
+
+Open the dashboard (`http://localhost:3000`, *CorpTech Churn MLOps*) and read which `batch` fires.
+Then get the numbers behind the alert:
+
+```bash
+# Audit history: which batch, which model version, when
+docker compose exec -T postgres psql -U mlops -d mlops_monitoring -c \
+  "SELECT batch_name, model_version, dataset_drift_detected, drifted_features_share, prediction_drift_score, enps_missing_ratio, evaluated_at FROM drift_runs ORDER BY id;"
+
+# Live metrics
+curl -fsS http://localhost:9091/metrics | grep mlops_
+```
+
+### 6.1 *Upstream eNPS Missing Values Spike* (more than 5% `NULL` in `enps_score`)
+
+1. **Stop using the batch.** Do not send its predictions to HR. The imputer replaced the missing
+   scores with the training median, so the output looks valid but is not.
+2. **Find the source.** Compare the `NULL` share with the previous batch and contact the owner of the
+   survey export. Check the export job and the join on `emp_id`.
+3. **Repair and repeat.** Load the corrected file, then run `make infer` and `make monitor`.
+4. **Close** when the alert instance of the batch is *Normal* and the new `drift_runs` row shows
+   `enps_missing_ratio` at or below `0.05`.
+
+### 6.2 *Dataset Drift Detected*
+
+1. **Read the reason.** `make monitor` prints the rule that fired. The rules are: drifted share ≥ 0.3,
+   prediction PSI ≥ 0.2, or `daily_hours` PSI ≥ 1.0. Open `reports/drift_<batch>.html` and sort by
+   drift score.
+2. **Ignore expected calendar drift.** `tenure_years` and `months_since_promotion` always grow
+   between the reference and a later batch.
+3. **Decide whether the change is real.** Ask the timesheet owner about `daily_hours`.
+   - Data fault (wrong unit, double counting): fix it upstream, then `make infer` and `make monitor`.
+   - Real change in work patterns: wait for labels of the new period, add them to the training data
+     and run `make train`. The gate decides on the new model.
+4. **Never retrain on a batch with an open data-quality alert.**
+
+### 6.3 Rolling back the champion
+
+```bash
+docker compose exec -T spark-jupyter python -c "from mlflow import MlflowClient; MlflowClient().set_registered_model_alias('corptech_employee_churn', 'champion', '<VERSION>')"
+make infer && make monitor
+```
+
+`make monitor` scores the `T0` reference again. If a file was scored by another model, monitoring stops
+with an error instead of reporting false drift.

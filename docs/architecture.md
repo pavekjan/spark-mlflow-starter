@@ -53,10 +53,14 @@ Training (`01_build_features`) and batch inference (`03_batch_inference`) both c
 point, `build_features(batch)`, so the features are computed by identical code (no
 training/serving skew in the feature logic).
 
-**Known limit:** the windows only see rows of the file being processed. A production batch has
-19 days, so its first 29 days of 30-day windows (all of `T1` and `T2`) are partial, while most
-training rows have full windows. This lowers the batch probabilities and is part of the `T2`
-prediction PSI.
+**Known limit:** the windows only see rows of the file being processed, because Milestone 3 asks
+for features computed on the incoming batch. A production batch has 19 days, so the 30-day windows
+in `T1` and `T2` are always partial, while most training rows have full windows. We measured the
+effect in a separate offline check with the same model: when the batch windows also get the
+earlier history, the `T2` prediction PSI falls from `0.30` to `0.07`. So the prediction-drift
+signal on `T2` is fragile (see also the note in §4 on empty PSI bins). The `daily_hours` and eNPS signals are not:
+they are measured on raw columns. The next step in production would be to pass the last 29 days of
+history to `build_features` and keep only the new rows.
 
 ### 2.2 Feast definitions (`feature_repo/features.py`)
 
@@ -64,6 +68,9 @@ prediction PSI.
 - **FileSource:** `path=s3://feast-offline/features/employee_churn_features.parquet`,
   `timestamp_field="event_timestamp"`, `created_timestamp_column="created_timestamp"`,
   `s3_endpoint_override=http://minio:9000`.
+- **Offline engine:** DuckDB (`offline_store.type: duckdb`). It joins by time directly, while the
+  Dask engine (`type: file`) first joins all days of an employee. Open the store with
+  `open_feature_store` (`src/common/feature_store.py`), which connects DuckDB to MinIO.
 - **FeatureView:** `employee_churn_features`, `ttl=365 days`, `online=True`; 18 features
   (3 categorical profile attributes, 10 numeric profile/survey attributes, 5 rolling features).
 
@@ -92,94 +99,97 @@ only with features that were known at that moment.
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-Both model families were explored in `notebooks/sandbox.ipynb` and productionized in
+Both model families were explored in `notebooks/sandbox.ipynb` and moved to
 `src/02_train_model.py`. Training features come from `FeatureStore.get_historical_features(...)`
-on the labelled `T0` spine. The split is strictly chronological (`--cutoff-date 2026-05-15`):
-train = `event_timestamp < 2026-05-15` (158,434 rows), validation = `>= 2026-05-15` (52,617 rows).
-Both models use `class_weight="balanced"` and a scikit-learn `Pipeline` with
-`SimpleImputer(strategy="median")` for numeric and `most_frequent` + one-hot for categorical columns.
-The table shows the first runs with the default threshold `0.5`; version 1 (LightGBM) is the
-current champion. Profit-tuned thresholds are in §3.1. Business Profit (EUR) = `TP × 13,000 − FP × 2,000`.
+on the labelled `T0` spine (211,051 rows in, 211,051 rows out). The split is strictly chronological
+(`--cutoff-date 2026-05-15`): train = `event_timestamp < 2026-05-15` (158,434 rows, churn 1.42%),
+validation = `>= 2026-05-15` (52,617 rows, churn 1.93%). Both models use `class_weight="balanced"`
+and a scikit-learn `Pipeline` with `SimpleImputer(strategy="median")` for numeric and
+`most_frequent` + one-hot for categorical columns.
 
-| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | TP / FP | Business Profit (EUR) | Promoted to `@champion`? |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Baseline) | `2026-05-15` | `0.8584` | `0.1205` | `784 / 11,211` | `−12,230,000` | No |
-| LightGBM (Challenger) | `2026-05-15` | `0.7732` | `0.3532` | `291 / 341` | `+3,101,000` | **Yes (version 1)** |
+One training run logs **four candidates**: two model families, each with two decision thresholds.
+The `default` threshold is `0.5`. The `profit_tuned` threshold is described in §3.1.
+Business Profit (EUR) = `TP × 13,000 − FP × 2,000`.
 
-Logistic Regression ranks employees better (higher ROC-AUC), but with balanced class weights it
-flags almost 12,000 validation rows. Each false alarm costs €2,000, so its profit is strongly
-negative. LightGBM flags far fewer rows with much higher precision, which is what the business
-metric rewards. ROC-AUC alone would have picked the wrong model.
+| MLflow run | Run ID | Threshold | CV profit (train period) | ROC-AUC | F1 | TP / FP | Validation profit (EUR) | `@champion` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Logistic Regression (default) | `772dc063` | `0.500` | `−5,129,983` | `0.8584` | `0.1205` | `784 / 11,211` | `−12,230,000` | No |
+| Logistic Regression (profit_tuned) | `91faca7e` | `0.980` | `148,883` | `0.8584` | `0.0998` | `59 / 107` | `+553,000` | No |
+| **LightGBM (default)** | `e3759208` | `0.500` | `3,486,495` | `0.7732` | `0.3532` | `291 / 341` | **`+3,101,000`** | **Yes (version 1)** |
+| LightGBM (profit_tuned) | `6c030a75` | `0.332` | `3,582,709` | `0.7732` | `0.2360` | `301 / 1,234` | `+1,445,000` | No |
 
-- **Promotion Gate Logic:** The best candidate of the current run is chosen by
-  `business_profit_eur`. `promote_champion()` then reads the alias
-  `corptech_employee_churn@champion` with `MlflowClient().get_model_version_by_alias(...)`
-  and the metrics logged on that version's run (`client.get_run(mv.run_id).data.metrics`).
+Logistic Regression ranks employees better (higher ROC-AUC), but with balanced class weights and
+threshold `0.5` it flags almost 12,000 validation rows. Each false alarm costs €2,000, so its profit
+is strongly negative. LightGBM flags 632 rows and 46% of them really leave, which is what the
+business metric rewards. ROC-AUC alone would have picked the wrong model.
+
+- **Promotion gate:** the best candidate of the run is chosen by `business_profit_eur`.
+  `promote_champion()` then reads the alias `corptech_employee_churn@champion` with
+  `MlflowClient().get_model_version_by_alias(...)` and the metrics logged on that version's run.
   - If the registered model or the alias does not exist (first run, `RESOURCE_DOES_NOT_EXIST`),
     the candidate is promoted directly.
-  - If a champion exists, the candidate is promoted only when its logged `business_profit_eur`
-    is higher. When the two profits match (within 0.5 EUR), the higher logged `roc_auc` breaks
-    the tie. Otherwise the alias stays where it is. A champion run missing either metric fails
-    the training script and does not move the alias.
-  - Before promotion the candidate is reloaded from MLflow and re-scored, to prove the logged
-    artifact reproduces the metric. Then `mlflow.register_model(...)`, version tags
-    (`model_family`, `business_profit_eur`) and
-    `MlflowClient().set_registered_model_alias(name, "champion", version)`.
+  - If a champion exists, the candidate is promoted only when its logged profit is higher.
+    When the two profits match (within 0.5 EUR), the higher logged `roc_auc` decides. Equal profit
+    and equal ROC-AUC keep the champion. The tie rule is our own addition to the assignment.
+  - A champion run that misses either metric fails the training script and does not move the alias.
+  - Before promotion the candidate is reloaded from MLflow and re-scored, to prove that the logged
+    artifact reproduces the metric. Only then is the version registered and the alias set.
+- **The gate leaves a trace.** The candidate run gets the tag `champion_gate`. The first run
+  (17:35) has `promoted: v1`. We then ran `make train` again on the same data. It produced the same
+  metrics, so the gate kept version 1 and the new run (`a10fe553`) has `rejected: v1 stays`.
 - Every run logs hyperparameters, the feature list (`features.json`), `roc_auc`, `f1`,
   `business_profit_eur`, the confusion-matrix counts, a `feature_importance.png` artifact and a model
   signature from `mlflow.models.infer_signature(...)` (18 inputs, 1 output).
 
 Evidence (`docs/screenshots/m2_mlflow/`):
-[run comparison](screenshots/m2_mlflow/01_compare_runs.png) ·
+[comparison of the four runs](screenshots/m2_mlflow/01_compare_runs.png) ·
 [registered model with `@champion`](screenshots/m2_mlflow/02_registered_model_champion.png) ·
 [version 1 signature](screenshots/m2_mlflow/03_model_version_signature.png) ·
-[LightGBM feature importance](screenshots/m2_mlflow/04_lightgbm_feature_importance.png).
-Milestone 1 evidence: [MinIO `feast-offline` bucket](screenshots/m1_feature_store/01_minio_feast_offline_bucket.png).
+[LightGBM feature importance](screenshots/m2_mlflow/04_lightgbm_feature_importance.png) ·
+[second run rejected by the gate](screenshots/m2_mlflow/05_second_run_gate_rejected.png) ·
+[champion run](screenshots/m2_mlflow/06_champion_run.png).
+
+Milestone 1 evidence (`docs/screenshots/m1_feature_store/`):
+[MinIO feature table](screenshots/m1_feature_store/01_minio_feast_offline_bucket.png) ·
+[MinIO Feast registry](screenshots/m1_feature_store/02_minio_feast_registry.png) ·
+[Feast, Redis and a point-in-time join](screenshots/m1_feature_store/03_feast_redis_point_in_time.png).
+Stack evidence: [containers and seed manifest](screenshots/m0_stack/01_compose_and_seed_manifest.png).
 
 ### 3.1 Profit-tuned decision threshold
 
-`src/02_train_model.py` tunes the decision threshold for Business Profit instead of using `0.5`:
-
 - `TunedThresholdClassifierCV(pipeline, scoring=make_scorer(business_profit), thresholds=200,
   cv=TimeSeriesSplit(3), refit=True)` searches 200 thresholds with **chronological** folds inside the
-  training period only (`< 2026-05-15`, rows sorted by `event_timestamp`). The validation window is
-  never used to choose the threshold, so the champion gate still compares on unseen data.
-- The refit pipeline is then saved as
-  `FixedThresholdClassifier(FrozenEstimator(pipeline), threshold=best)`. The threshold travels inside
-  the registered model, so `03_batch_inference.py` stays unchanged (`model.predict()` applies it) and
-  does not import any training code.
-- Each run logs `decision_threshold` and `cv_business_profit_eur` (mean profit on the CV folds).
+  training period only (`< 2026-05-15`). The validation window is never used to set a threshold.
+- Each family is fitted once. Both candidates of a family share the same fitted pipeline and differ
+  only in the threshold, so they have the same ROC-AUC.
+- The candidate is saved as `FixedThresholdClassifier(FrozenEstimator(pipeline), threshold=...)`. The
+  threshold travels inside the registered model, so `03_batch_inference.py` only calls
+  `model.predict()` and imports no training code.
 
-| Model | Threshold | CV Profit (train period) | Validation F1 | TP / FP | Validation Profit (EUR) | vs. threshold `0.5` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | `0.980` | `148,229` | `0.0998` | `59 / 107` | `+553,000` | from `−12,230,000` |
-| LightGBM | `0.322` | `3,505,638` | `0.2321` | `301 / 1,277` | `+1,359,000` | from `+3,101,000` |
+**Result.** Tuning rescues Logistic Regression (from `−12,230,000` to `+553,000` EUR), but it does not
+help LightGBM. For LightGBM the training folds slightly prefer the lower threshold `0.332`
+(`3,582,709` against `3,486,495` EUR, a gap of 3%). On the later validation period that threshold
+adds only 10 true positives and 893 false alarms, so the profit falls to `+1,445,000` EUR.
 
-**Result of the champion gate:** the best tuned candidate (LightGBM, `+1,359,000 EUR`) did **not**
-beat the current champion (version 1, LightGBM at `0.5`, `+3,101,000 EUR`), so the alias
-`@champion` stays on version 1. The gate worked as designed.
-
-**Why the tuned LightGBM threshold is lower than optimal on validation:** the training period
-(churn rate `1.42%`) rewards flagging more employees, while the validation period (`1.93%`, other
-churners) rewards a stricter threshold. Other leak-free schemes gave the same picture (last 25% of
-the training period as a holdout: threshold `0.273`, validation `+1,059,000`; last 35%: `0.294`,
-`+1,127,000`). `TimeSeriesSplit(5)` is not usable: its first fold (early January) has no positive
-labels. A diagnostic sweep *on* the validation set puts the optimum for LightGBM at `≈0.545`
-(`+3,279,000`), very close to `0.5`, so the current champion is already near-optimal. Choosing the
-threshold on the validation set would only add a small, optimistically biased gain and would make
-the champion comparison unfair, so it is not done.
-
-Evidence: [threshold-tuned runs](screenshots/m2_mlflow/05_compare_runs_profit_threshold.png).
+**What this number is and is not.** The gate picks the best of four candidates on the validation
+window, so `+3,101,000` EUR is a slightly optimistic estimate. We also screened
+several class-weight and regularisation settings and kept the current ones, because they had the best
+cross-validated profit in the training period, although another setting scored higher on validation.
+A fully unbiased estimate needs labels from a
+period that no model decision has used, for example `T1` once its 30-day churn window has closed.
 
 ---
 
 ## 4. Drift Monitoring, Alert Thresholds & Incident Diagnosis (Milestones 3–4)
 
 `src/03_batch_inference.py` loads only `models:/corptech_employee_churn@champion`, imports nothing from the
-training script, computes features with the same `build_features` as training (`rowsBetween(-6, 0)` / `(-29, 0)`) and writes
+training script (a test checks this), computes features with the same `build_features` as training (`rowsBetween(-6, 0)` / `(-29, 0)`) and writes
 `data/predictions_T1_normal.parquet` and `data/predictions_T2_drift.parquet` (20,781 rows each).
 The reference for monitoring is `T0` scored by the same champion
-(`data/predictions_T0_reference.parquet`), so `prediction_proba` can be compared with PSI.
+(`data/predictions_T0_reference.parquet`), so `prediction_proba` can be compared with PSI. Every
+scored file carries the column `model_run_id`. Monitoring stops with an error when the reference or
+the batch was scored by a run other than the current champion, because PSI between two different
+models would look like drift.
 
 `src/04_drift_monitoring.py` orchestrates one monitoring run with the Drift verdict module
 `src/common/drift.py`:
@@ -195,7 +205,9 @@ The reference for monitoring is `T0` scored by the same champion
    A test keeps the `DriftRun` fields equal to the table columns in `init-databases.sql`.
 
 **Thresholds:** a column drifts when PSI ≥ `0.1`. `dataset_drift_detected = 1` when the drifted share
-≥ `0.3`, **or** prediction PSI ≥ `0.2`, **or** `daily_hours` PSI ≥ `1.0` (critical business feature).
+≥ `0.3`, **or** prediction PSI ≥ `0.2`, **or** `daily_hours` PSI ≥ `1.0`. The last rule is our own
+addition: `daily_hours` is the critical business input, and one badly shifted column out of 16 can
+never reach the share rule alone.
 Grafana alerts are one instance per `batch`: *Dataset Drift Detected*
 (`max by (batch) (mlops_dataset_drift_detected) > 0`) and
 *Upstream eNPS Missing Values Spike*
@@ -227,7 +239,8 @@ Key per-feature PSI values (vs `T0`):
 2. **`T2_drift` has two independent root causes:**
    - **Covariate shift in `daily_hours` (+40%).** The mean rises from `5.28 h` to `7.40 h`
      (`1.40×`), PSI `4.41`. This changes the rolling features (`avg_daily_hours_7d/30d`,
-     `overtime_days_7d`) and moves the prediction distribution (prediction PSI `0.30`).
+     `overtime_days_7d`) and moves the prediction distribution (prediction PSI `0.30`, but
+     see the note on empty PSI bins below).
    - **Upstream data-quality bug in `enps_score`.** 15% of rows (3,117) arrive as `NULL`, while
      `T0` and `T1` have 0%. Its PSI still stays low (`0.011`), so drift metrics alone would hide
      this bug. The separate missing-value metric and the
@@ -256,7 +269,11 @@ Key per-feature PSI values (vs `T0`):
 
 ### Grafana Dashboard Screenshots
 
-Screenshots are saved per milestone and per batch under `docs/screenshots/`.
+Screenshots are saved per milestone and per batch under `docs/screenshots/`. All come from one
+pipeline run on 2026-12-28. Both metric sinks after that run:
+[Pushgateway metrics](screenshots/m4_drift_monitoring/01_pushgateway_metrics.png) ·
+[Postgres `drift_runs`](screenshots/m4_drift_monitoring/02_postgres_drift_runs.png)
+(`T1_normal` evaluated at 16:37:50 UTC, `T2_drift` at 16:39:53 UTC).
 
 - **Healthy Batch (`T1_normal`)** — status **STABLE**, 0 alerts firing (`docs/screenshots/m4_drift_monitoring/T1_normal/`):
   [dashboard](screenshots/m4_drift_monitoring/T1_normal/01_grafana_dashboard_T1_normal.png) ·
@@ -268,9 +285,19 @@ Screenshots are saved per milestone and per batch under `docs/screenshots/`.
   [dashboard](screenshots/m4_drift_monitoring/T2_drift/01_grafana_dashboard_T2_drift.png) ·
   [alert rules: 2 Firing](screenshots/m4_drift_monitoring/T2_drift/02_grafana_alert_rules_firing.png) ·
   [feature PSI panel](screenshots/m4_drift_monitoring/T2_drift/03_grafana_feature_psi_panel.png) ·
-  [Evidently report](screenshots/m4_drift_monitoring/T2_drift/04_evidently_report_T2_drift.png)
+  [Evidently report](screenshots/m4_drift_monitoring/T2_drift/04_evidently_report_T2_drift.png),
+  [`daily_hours` T0 vs T2](screenshots/m4_drift_monitoring/T2_drift/05_evidently_daily_hours_T0_vs_T2.png),
+  [`enps_score` missing values](screenshots/m4_drift_monitoring/T2_drift/06_evidently_enps_missing.png)
 
   Note: the Evidently headline for `T2_drift` says *Dataset Drift is NOT detected*, because only the
   share rule is shown there (`0.1875 < 0.3`). Our `dataset_drift_detected` flag also fires on
   prediction PSI (`0.30 ≥ 0.2`) and `daily_hours` PSI (`4.41 ≥ 1.0`), which is why Grafana shows
   **DRIFT ALERT** on the `T2_drift` alert instance. The `T1_normal` instance stays Normal.
+
+  Note on empty PSI bins: treat the prediction PSI as a weak signal. The model gives no score above
+  `0.81` in either batch, while 1.5% of `T0` rows score above `0.84`, so the top three bins are
+  empty in both `T1` and `T2`. Evidently 0.7.23 replaces an empty bin with `0.0001`, but when the
+  smallest non-empty bin holds `0.0001` or less it uses that share divided by 10^6. This happens
+  only for `T2` (smallest bin `0.000096`). With `0.0001` in both batches the prediction PSI is
+  `0.08` for `T1` and `0.09` for `T2`, below the `0.2` limit. The alert is still correct without
+  it: `daily_hours` PSI (`4.41 ≥ 1.0`) fires the same flag alone.

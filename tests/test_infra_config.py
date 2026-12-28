@@ -25,7 +25,7 @@ def test_feast_feature_store_yaml_config() -> None:
     assert cfg["registry"].startswith("s3://feast-offline/")
     assert cfg["online_store"]["type"] == "redis"
     assert cfg["online_store"]["connection_string"] == "redis:6379"
-    assert cfg["offline_store"]["type"] == "file"
+    assert cfg["offline_store"]["type"] == "duckdb"
 
 
 def test_prometheus_scrapes_pushgateway() -> None:

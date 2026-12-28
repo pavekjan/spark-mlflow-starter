@@ -77,15 +77,14 @@ def write_offline_table(features_pdf: pd.DataFrame, output_uri: str) -> None:
 # --------------------------------------------------------------------------------------
 def apply_and_materialize(feast_repo: Path, features_pdf: pd.DataFrame):
     """Register Feast objects and load the latest feature values into Redis."""
-    from feast import FeatureStore
-
     from feature_repo.features import (
         employee,
         employee_churn_features,
         employee_features_source,
     )
+    from src.common.feature_store import open_feature_store
 
-    store = FeatureStore(repo_path=str(feast_repo))
+    store = open_feature_store(feast_repo)
     store.apply([employee, employee_features_source, employee_churn_features])
     print("[feast] applied entity 'employee' + feature view 'employee_churn_features'")
 

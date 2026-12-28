@@ -1,3 +1,9 @@
+"""Milestone 4: compare a scored batch with the T0 reference and publish the result.
+
+Evidently measures PSI and missing values, ``judge_drift`` applies the alert rules, and the
+result goes to Pushgateway (alerts), Postgres ``drift_runs`` (audit) and an HTML report.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -116,6 +122,16 @@ def save_to_postgres(drift_run: DriftRun, settings: Settings) -> None:
     print("Monitoring run saved to PostgreSQL.")
 
 
+def check_scored_by_champion(name: str, frame: pd.DataFrame, champion_run_id: str) -> None:
+    """Prediction PSI is only valid when both frames were scored by the current champion."""
+    run_ids = set(frame["model_run_id"])
+    if run_ids != {champion_run_id}:
+        raise ValueError(
+            f"{name} was scored by model run {run_ids}, but @champion is run "
+            f"{champion_run_id}. Run `make infer` and `make monitor` again."
+        )
+
+
 def run(
     reference_path: Path,
     current_path: Path,
@@ -150,7 +166,7 @@ def run(
     reference = pd.read_parquet(reference_path)
     current = pd.read_parquet(current_path)
 
-    required_columns = MONITORED_COLUMNS + [PREDICTION_COL]
+    required_columns = MONITORED_COLUMNS + [PREDICTION_COL, "model_run_id"]
 
     for name, frame in [
         ("reference", reference),
@@ -163,6 +179,8 @@ def run(
 
         if frame.empty:
             raise ValueError(f"{name} dataset is empty.")
+
+        check_scored_by_champion(name, frame, champion.run_id)
 
     print("Reference rows:", len(reference))
     print("Current rows:", len(current))
