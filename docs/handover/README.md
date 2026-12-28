@@ -3,43 +3,29 @@
 Soubor: [`handover_presentation.pptx`](handover_presentation.pptx), šablona vyučujícího `mlflow_student_handover_template.pptx`.
 Termín odevzdání: **30. 1. 2027 23:59** (šablona; e-mail uvádí 31. 1., platí dřívější).
 
-## Co už je vyplněné
+## Co už je hotové
 
-Všechna čísla, která jdou doložit z repa (`docs/architecture.md`, `docs/screenshots/`, kód na `develop`):
-KPI karty, stav milníků, manažerské shrnutí, režim datasetu, nastavení Feast a ověření historical/online,
-tabulka modelů (4 kandidáti), champion gate a Run ID, top 3 příznaky, výsledky inference T1/T2,
-vysvětlení driftu, diagnóza a doporučení, checklist hygieny, stav dokumentace a testů (52 passed),
-řádky autorství pro Jana a Filipa.
+- **Všechna čísla**, která jdou doložit z repa (`docs/architecture.md`, kód na `develop`): KPI karty, stav milníků,
+  shrnutí, data, Feast, tabulka 4 kandidátů, champion gate a Run ID, top 3 příznaky, výsledky T1/T2,
+  drift, diagnóza, checklist, dokumentace a testy (52 passed), řádky autorství Jana a Filipa.
+- **11 z 12 screenshotů** z Filipova finálního běhu 28. 12. (`docs/screenshots/`): stack + seed manifest,
+  MinIO (parquet + `registry.db`), Feast/Redis, MLflow (4 běhy s Run ID + `@champion` + signature),
+  feature importance, Pushgateway, Postgres `drift_runs`, Grafana T1 (STABLE, 1 řádek, alerty Normal)
+  a T2 (DRIFT ALERT, 2 řádky, alerty Firing), Evidently T2, `make test` + `make lint`.
 
-Zbývá: **13× `[DOPLNIT]`** a **12 rámečků „VLOŽTE SCREENSHOT“**. Najdeš je hledáním (Ctrl+F) `DOPLNIT` a `VLOŽTE`.
+## Co zbývá (každý vlastní commit + PR, kvůli slidu 12)
 
-## Rozdělení (každý vlastní commit + PR, kvůli slidu 12)
+Hledej v prezentaci (Ctrl+F) `DOPLNIT` a `VLOŽTE`.
 
-| Kdo | Slidy | Úkol |
+| Kdo | Slide | Úkol |
 |---|---|---|
-| **Kateryna Kuznietsova** | 3, 4, 6 | Vložit screenshoty (tabulka níže). Slide 3: doplnit výsledek kontroly duplicit. |
-| **Mark Chervets** | 7, 8, 9, 10, 11 | Vložit screenshoty. Slide 7: doplnit „Podíl pred = 1“ pro T1 a T2. |
-| **Andrii Pokrovskyi** | 1, 12 | Slide 1: e-maily týmu, finální SHA po merge PR #11. Slide 12: počty commitů všech, screenshot `git shortlog`, 3 ponaučení (domluvit s týmem). Na konci export do PDF. |
-| **všichni** | 12 | Doplnit **svůj** řádek: co jsi dělal(a), počet commitů, odkaz na svůj PR. |
-
-Rámeček screenshotu smaž a obrázek dej na jeho místo, ve stejné velikosti.
-
-### Který screenshot kam
-
-| Slide | Rámeček | Soubor v `docs/screenshots/` |
-|---|---|---|
-| 3 | Ověření dat | `m0_stack/01_compose_and_seed_manifest.png` |
-| 4 | MinIO feast-offline | `m1_feature_store/01_minio_feast_offline_bucket.png` (+ `02_minio_feast_registry.png`) |
-| 4 | Feast CLI & Redis | `m1_feature_store/03_feast_redis_point_in_time.png` |
-| 6 | MLflow UI + @champion | `m2_mlflow/01_compare_runs.png` nebo `02_registered_model_champion.png` (+ `03_model_version_signature.png`) |
-| 6 | Feature Importance | `m2_mlflow/04_lightgbm_feature_importance.png` |
-| 8 | curl Pushgateway | `m4_drift_monitoring/01_pushgateway_metrics.png` |
-| 8 | Postgres drift_runs | `m4_drift_monitoring/02_postgres_drift_runs.png` |
-| 9 | Grafana T1_normal | `m4_drift_monitoring/T1_normal/01_grafana_dashboard_T1_normal.png` |
-| 9 | Grafana T2_drift | `m4_drift_monitoring/T2_drift/01_grafana_dashboard_T2_drift.png` (+ `02_grafana_alert_rules_firing.png`) |
-| 10 | Evidently T2 | `m4_drift_monitoring/T2_drift/05_evidently_daily_hours_T0_vs_T2.png` (+ `06_evidently_enps_missing.png`) |
-| 11 | make test + lint / CI | `m5_quality/01_make_test_and_lint.png` (+ zelené GitHub Actions z PR #11) |
-| 12 | git shortlog | nový výpis `git shortlog -sn --no-merges main` až po merge (starý `m5_quality/02_...` je bez `.mailmap`) |
+| **Kateryna Kuznietsova** | 3 | Výsledek kontroly duplicit (příkaz níže), očekáváno 0. |
+| | 12 | Návrh **3 technických ponaučení** (prodiskutovat s týmem). |
+| **Mark Chervets** | 7 | „Podíl pred = 1“ pro T1 a T2 (příkaz níže). |
+| | 11 | Přidat screenshot zelených **GitHub Actions** (záložka Checks v PR #11) vedle výstupu testů. |
+| **Andrii Pokrovskyi** | 1 | Po merge PR #11 tag na `main` (např. `v1.0-final`) a jeho SHA/tag do rámečku. |
+| | 12 | Počty commitů všech (`git shortlog`), screenshot `git shortlog` místo rámečku, na konci export do **PDF**. |
+| **všichni** | 12 | Doplnit **svůj** řádek: co jsi dělal(a), odkaz na svůj PR. |
 
 ### Příkazy pro chybějící hodnoty
 
@@ -68,7 +54,7 @@ Před commitem si nastav jméno: `git config --global user.name "Jméno Příjme
 
 ## Kontrola před odevzdáním
 
-- [ ] žádné `[DOPLNIT]` ani `VLOŽTE SCREENSHOT` v prezentaci
+- [ ] žádné `[DOPLNIT]` ani `VLOŽTE SCREENSHOT` v prezentaci (kromě instrukce v patičce slidu 1, ta je ze šablony)
 - [ ] čísla sedí s `docs/architecture.md` (neopisovat jiné týmy, vyučující kontroluje Run ID a `evaluated_at`)
 - [ ] na slidu 1 je SHA finálního commitu na `main`
 - [ ] export do PDF: `docs/handover/handover_presentation.pdf`
