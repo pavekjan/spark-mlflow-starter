@@ -18,12 +18,12 @@ Termín odevzdání: **30. 1. 2027 23:59** (šablona; e-mail uvádí 31. 1., pla
 Prezentaci upravujte v Teams (záložka Soubory, `handover.pptx`), otevře se v prohlížeči.
 Každý pak svou verzi nahraje sem na GitHub (postup níže), aby byl příspěvek pod jeho jménem.
 
-| Kdo | Úkol |
-|---|---|
-| **Filip** (první) | Spustit dva příkazy níže a výsledky napsat do týmového chatu. |
-| **Kateryna** | Slide 3: číslo duplicit od Filipa. Slide 12: tři ponaučení z projektu a svůj řádek v tabulce. |
-| **Mark** | Slide 7: podíl predikcí od Filipa (T1, T2). Slide 11: screenshot „All checks have passed“ z Pull Requestu #11. Slide 12: svůj řádek. |
-| **Andrii** (poslední) | Slide 12: screenshot stránky [Contributors](https://github.com/pavekjan/spark-mlflow-starter/graphs/contributors), počty commitů do tabulky a svůj řádek. Po sloučení do `main`: kód finální verze na slide 1 a export do PDF. |
+| Kdo | Úkol | Stav |
+|---|---|---|
+| **Filip** | Spustit dva příkazy níže (duplicity, podíl predikcí) a výsledky poslat do chatu. Po sloučení všeho do `main` znovu `make test` + `make lint` a screenshot pro slide 11 (je tam teď 52 testů, po PR #13 jich je 53). | čeká se |
+| **Kateryna** | Slide 3 a 7: doplnit čísla od Filipa. Slide 11 (převzato od Marka) a slide 12 (ponaučení, svůj řádek) hotové. Nakonec nahrát prezentaci sem a schválit PR #12. | rozpracováno |
+| **Andrii** | Slide 12: screenshot stránky [Contributors](https://github.com/pavekjan/spark-mlflow-starter/graphs/contributors), počty commitů a svůj řádek. Po sloučení do `main`: kód finální verze na slide 1 a export do PDF. | čeká se |
+| **všichni** | Mark Chervets v týmu není: smazat jeho jméno na slidu 1, v patičce všech slidů (Ctrl+H: nahradit „, Chervets“ za nic) a jeho řádek v tabulce na slidu 12. | čeká se |
 
 ### Příkazy pro chybějící hodnoty
 
