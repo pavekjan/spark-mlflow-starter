@@ -1,12 +1,10 @@
-"""Tests verifying infrastructure provisioning, Feast config, and clean student TODO skeletons."""
+"""Tests verifying infrastructure provisioning, Feast config, and monitor entrypoints."""
 
 from __future__ import annotations
 
-import importlib
 import json
 from pathlib import Path
 
-import pytest
 import yaml
 
 from src.common.config import (
@@ -27,7 +25,7 @@ def test_feast_feature_store_yaml_config() -> None:
     assert cfg["registry"].startswith("s3://feast-offline/")
     assert cfg["online_store"]["type"] == "redis"
     assert cfg["online_store"]["connection_string"] == "redis:6379"
-    assert cfg["offline_store"]["type"] == "file"
+    assert cfg["offline_store"]["type"] == "duckdb"
 
 
 def test_prometheus_scrapes_pushgateway() -> None:
@@ -54,6 +52,14 @@ def test_grafana_provisioning_and_dashboard() -> None:
     rules = alerts_cfg["groups"][0]["rules"]
     rule_uids = {rule["uid"] for rule in rules}
     assert {"mlops_dataset_drift_alert", "mlops_enps_missing_bug_alert"}.issubset(rule_uids)
+    exprs = [
+        item["model"]["expr"]
+        for rule in rules
+        for item in rule["data"]
+        if item.get("model", {}).get("expr")
+    ]
+    assert "max by (batch) (mlops_dataset_drift_detected)" in exprs
+    assert 'max by (batch) (mlops_missing_value_ratio{feature="enps_score"})' in exprs
 
     dashboard = json.loads(
         (REPO_ROOT / "infra/grafana/dashboards/mlops_drift_dashboard.json").read_text("utf-8")
@@ -89,46 +95,6 @@ def test_makefile_recipes_use_tab_indentation() -> None:
             continue
         if in_target and line.startswith(" "):
             raise AssertionError(f"Makefile recipe line uses spaces instead of TAB: {line!r}")
-
-
-@pytest.mark.parametrize(
-    ("module_name", "kwargs"),
-    [
-        ("src.01_build_features", {"input_path": Path("data/raw_T0_train.parquet")}),
-        (
-            "src.02_train_model",
-            {
-                "entity_input": Path("data/raw_T0_train.parquet"),
-                "feast_repo": Path("feature_repo"),
-                "experiment_name": "test",
-                "model_name": "test_model",
-                "champion_alias": "champion",
-                "cutoff_date": "2026-05-15",
-            },
-        ),
-        (
-            "src.03_batch_inference",
-            {
-                "input_path": Path("data/raw_T1_prod_normal.parquet"),
-                "output_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-                "model_uri": "models:/corptech_employee_churn@champion",
-            },
-        ),
-        (
-            "src.04_drift_monitoring",
-            {
-                "reference_path": Path("data/raw_T0_train.parquet"),
-                "current_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-            },
-        ),
-    ],
-)
-def test_student_skeletons_raise_not_implemented(module_name: str, kwargs: dict) -> None:
-    module = importlib.import_module(module_name)
-    with pytest.raises(NotImplementedError):
-        module.run(**kwargs)
 
 
 def test_docker_compose_and_spark_dockerfile_settings() -> None:
@@ -186,3 +152,16 @@ def test_r2_download_configuration_and_scripts() -> None:
     makefile_text = (REPO_ROOT / "Makefile").read_text("utf-8")
     assert "download-data:" in makefile_text
     assert "seed-data-synthetic:" in makefile_text
+
+
+def test_monitor_compares_scored_t0_reference() -> None:
+    needle = "--reference data/predictions_T0_reference.parquet"
+    scored = "data/predictions_T0_reference.parquet"
+    makefile_text = (REPO_ROOT / "Makefile").read_text("utf-8")
+    ps1_text = (REPO_ROOT / "scripts" / "run.ps1").read_text("utf-8")
+    assert needle in makefile_text
+    assert needle in ps1_text
+    assert scored in makefile_text
+    assert scored in ps1_text
+    assert "--reference data/raw_T0_train.parquet" not in makefile_text
+    assert "--reference data/raw_T0_train.parquet" not in ps1_text
