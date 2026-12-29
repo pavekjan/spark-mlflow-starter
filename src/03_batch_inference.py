@@ -16,6 +16,15 @@ import pandas as pd
 from src.common.config import Settings
 from src.common.feature_engineering import build_features
 
+# Must match ENPS_MISSING_THRESHOLD in src/common/drift.py (tested).
+MISSING_SHARE_THRESHOLD = 0.05
+
+
+def find_missing_shares(features: pd.DataFrame) -> dict[str, float]:
+    """Return the features whose share of missing values is above the threshold."""
+    shares = features.isna().mean()
+    return shares[shares > MISSING_SHARE_THRESHOLD].to_dict()
+    
 
 def run(
     input_path: Path,
@@ -69,6 +78,10 @@ def run(
     # 3. Prepare model input
     X = df[feature_names].copy()
 
+    # Warn only: the model fills the gaps itself, so the batch is still scored
+    for name, share in find_missing_shares(X).items():
+        print(f"WARNING: {name} has {share:.1%} missing values")
+        
     # Match numerical types used during training
     for name in feature_names:
         if pd.api.types.is_numeric_dtype(X[name]):
