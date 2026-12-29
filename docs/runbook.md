@@ -173,3 +173,35 @@ make infer && make monitor
 
 `make monitor` scores the `T0` reference again. If a file was scored by another model, monitoring stops
 with an error instead of reporting false drift.
+
+### 6.4 Clearing a stale alert
+
+Pushgateway keeps the last pushed values of a batch until they are replaced or deleted. After a fix,
+re-run `make monitor`, or delete the old group of one batch:
+
+```bash
+curl -X DELETE http://localhost:9091/metrics/job/corptech_churn_drift/batch/T2_drift
+```
+
+---
+
+## 7. Clean Re-run from Scratch (reproducing the submitted results)
+
+Use this to reproduce the handover evidence: every number comes from one run of one commit.
+
+```bash
+git checkout <final-commit-sha>
+docker compose down -v          # removes MLflow DB, MinIO, Postgres, Redis and Grafana volumes
+make clean                      # removes generated Parquet files and HTML reports
+make up && make ps              # rebuilds the image (DuckDB dependency); minio-init exits 0
+make seed-data                  # T0 211,051 rows / T1 20,781 / T2 20,781
+make build-features             # Milestone 1
+make train                      # Milestone 2: first run registers version 1 as @champion
+make train                      # second run: the gate keeps version 1 (tag champion_gate = rejected)
+make infer                      # Milestone 3
+make monitor                    # Milestone 4: T0 reference, then T1_normal and T2_drift
+make test && make lint
+```
+
+Feature loading peaks at about 6.5 GB of memory; give Docker Desktop at least 8 GB.
+

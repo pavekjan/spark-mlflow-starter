@@ -1,0 +1,4 @@
+# Maps commit identities to the real GitHub author (used by `git shortlog`).
+# Commits dc08927, 61dde97 and 01a03b4 were made on a machine without a configured git user.
+pavekjan <122030361+pavekjan@users.noreply.github.com> Tvoje Jméno <tvoje@vse.cz>
+Filip <filip.vachek@gmail.com> Wake451 <66937089+Wake360@users.noreply.github.com>
