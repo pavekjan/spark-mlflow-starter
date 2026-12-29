@@ -99,7 +99,7 @@ def test_find_missing_shares_reports_only_features_above_threshold() -> None:
     assert infer.find_missing_shares(features) == {"enps_score": pytest.approx(0.15)}
     assert infer.MISSING_SHARE_THRESHOLD == ENPS_MISSING_THRESHOLD
 
-    
+
 def test_monitoring_rejects_batches_scored_by_another_model(champion) -> None:
     frame = pd.DataFrame({"model_run_id": [champion.run_id] * 2})
     monitor.check_scored_by_champion("current", frame, champion.run_id)
