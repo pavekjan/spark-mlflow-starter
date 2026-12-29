@@ -16,7 +16,7 @@ from mlflow.models import infer_signature
 from sklearn.pipeline import Pipeline
 from test_feature_engineering import make_raw_frame
 
-from src.common.drift import MONITORED_COLUMNS
+from src.common.drift import ENPS_MISSING_THRESHOLD, MONITORED_COLUMNS
 from src.common.feature_engineering import CATEGORICAL_FEATURES, FEATURE_COLUMNS, build_features
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +86,18 @@ def test_scores_batch_with_missing_enps(champion, tmp_path: Path) -> None:
     expected = (scored["prediction_proba"] >= 0.4).astype("int32")  # threshold from the registry
     pd.testing.assert_series_equal(scored["prediction"], expected, check_names=False)
     assert set(scored["model_run_id"]) == {champion.run_id}
+
+
+def test_find_missing_shares_reports_only_features_above_threshold() -> None:
+    features = pd.DataFrame(
+        {
+            "enps_score": [np.nan] * 15 + [1.0] * 85,
+            "daily_hours": [np.nan] * 5 + [8.0] * 95,  # exactly 5%: not reported
+            "tenure_years": [2.0] * 100,
+        }
+    )
+    assert infer.find_missing_shares(features) == {"enps_score": pytest.approx(0.15)}
+    assert infer.MISSING_SHARE_THRESHOLD == ENPS_MISSING_THRESHOLD
 
 
 def test_monitoring_rejects_batches_scored_by_another_model(champion) -> None:

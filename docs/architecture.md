@@ -191,6 +191,10 @@ scored file carries the column `model_run_id`. Monitoring stops with an error wh
 the batch was scored by a run other than the current champion, because PSI between two different
 models would look like drift.
 
+Before scoring, the script prints a warning for every model feature with more than 5% missing values
+(the same threshold as the eNPS alert). The batch is still scored; the warning only makes the gap
+visible before the imputer fills it.
+
 `src/04_drift_monitoring.py` orchestrates one monitoring run with the Drift verdict module
 `src/common/drift.py`:
 
